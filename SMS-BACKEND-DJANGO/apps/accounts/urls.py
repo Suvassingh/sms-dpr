@@ -1,0 +1,96 @@
+from django.urls import re_path
+from apps.accounts import views_admin, views_auth, views_permissions, views_phase3, views_saas, views_student, views_teacher, views_parent_portal, views_student_portal, views_qr
+
+urlpatterns = [
+    # Auth
+    re_path(r"^auth/school/signup/?$", views_auth.school_signup, name="auth-school-signup"),
+    re_path(r"^auth/school/verify-otp/?$", views_auth.verify_signup_otp, name="auth-verify-otp"),
+    re_path(r"^auth/school/resend-otp/?$", views_auth.resend_otp, name="auth-resend-otp"),
+    re_path(r"^auth/admin/login/?$", views_auth.admin_login, name="auth-admin-login"),
+    re_path(r"^auth/platform/login/?$", views_auth.platform_login, name="auth-platform-login"),
+    re_path(r"^auth/teacher/login/?$", views_auth.teacher_login, name="auth-teacher-login"),
+    re_path(r"^auth/student/login/?$", views_auth.student_login, name="auth-student-login"),
+    re_path(r"^auth/parent/login/?$", views_auth.parent_login, name="auth-parent-login"),
+    re_path(r"^auth/accountant/login/?$", views_auth.accountant_login, name="auth-accountant-login"),
+    re_path(r"^auth/receptionist/login/?$", views_auth.receptionist_login, name="auth-receptionist-login"),
+    re_path(r"^auth/forgot-password/?$", views_auth.forgot_password, name="auth-forgot-password"),
+    re_path(r"^auth/reset-password/?$", views_auth.reset_password, name="auth-reset-password"),
+    re_path(r"^auth/change-password/?$", views_auth.change_password, name="auth-change-password"),
+    re_path(r"^auth/profile/?$", views_auth.get_profile, name="auth-profile"),
+    # Admin
+    re_path(r"^admin/profile/?$", views_admin.AdminProfileView.as_view(), name="admin-profile"),
+    re_path(r"^admin/stats/?$", views_admin.AdminStatsView.as_view(), name="admin-stats"),
+    re_path(r"^admin/teachers/?$", views_admin.AdminTeacherListCreateView.as_view(), name="admin-teachers"),
+    re_path(
+        r"^admin/teachers/(?P<pk>[^/]+)/permissions/?$",
+        views_admin.AdminTeacherPermissionsView.as_view(),
+        name="admin-teacher-permissions",
+    ),
+    re_path(
+        r"^admin/teachers/(?P<pk>[^/]+)/assign-class/?$",
+        views_admin.AdminTeacherAssignClassView.as_view(),
+        name="admin-teacher-assign-class",
+    ),
+    re_path(r"^admin/teachers/(?P<pk>[^/]+)/?$", views_admin.AdminTeacherDetailView.as_view(), name="admin-teacher-detail"),
+    re_path(r"^admin/students/?$", views_admin.AdminStudentListCreateView.as_view(), name="admin-students"),
+    re_path(r"^admin/students/promote/?$", views_phase3.promote_students, name="admin-students-promote"),
+    re_path(
+        r"^admin/students/(?P<pk>[^/]+)/ai-permission/?$",
+        views_admin.AdminStudentAIPermissionView.as_view(),
+        name="admin-student-ai-permission",
+    ),
+    re_path(r"^admin/students/(?P<pk>[^/]+)/transfer/?$", views_phase3.transfer_student, name="admin-student-transfer"),
+    re_path(r"^admin/students/(?P<pk>[^/]+)/?$", views_admin.AdminStudentDetailView.as_view(), name="admin-student-detail"),
+    re_path(r"^admin/classes/?$", views_admin.AdminClassListCreateView.as_view(), name="admin-classes"),
+    re_path(r"^admin/classes/(?P<pk>[^/]+)/?$", views_admin.AdminClassDetailView.as_view(), name="admin-class-detail"),
+    # Teachers
+    re_path(r"^teachers/me/?$", views_teacher.TeacherMeView.as_view(), name="teacher-me"),
+    re_path(r"^teachers/my-students/?$", views_teacher.get_my_students, name="teacher-my-students"),
+    re_path(r"^teachers/students/?$", views_teacher.create_student_by_teacher, name="teacher-create-student"),
+    re_path(r"^teachers/permissions/?$", views_teacher.get_my_permissions, name="teacher-permissions"),
+    # Students
+    re_path(r"^students/me/?$", views_student.student_me, name="student-me"),
+    re_path(r"^students/mood/?$", views_student.save_mood, name="student-mood"),
+    re_path(r"^students/profile/(?P<pk>[^/]+)/?$", views_student.student_profile_detail, name="student-profile"),
+    # Permissions
+    re_path(r"^permissions/?$", views_permissions.PermissionListView.as_view(), name="permissions-list"),
+    re_path(r"^permissions/(?P<teacher_id>[^/]+)/?$", views_permissions.PermissionDetailView.as_view(), name="permissions-detail"),
+    # Phase 1 SaaS Core: School Config, Settings, Sessions, Audit Logs
+    re_path(r"^school/config/?$", views_saas.get_school_config, name="school-config"),
+    re_path(r"^admin/settings/?$", views_saas.SchoolSettingsView.as_view(), name="admin-settings"),
+    re_path(r"^admin/logo/?$", views_saas.SchoolLogoUploadView.as_view(), name="admin-logo"),
+    re_path(r"^admin/sessions/(?P<pk>[^/]+)/activate/?$", views_saas.activate_session, name="admin-session-activate"),
+    re_path(r"^admin/sessions/(?P<pk>[^/]+)/?$", views_saas.AcademicSessionDetailView.as_view(), name="admin-session-detail"),
+    re_path(r"^admin/sessions/?$", views_saas.AcademicSessionListCreateView.as_view(), name="admin-sessions"),
+    re_path(r"^admin/audit-logs/?$", views_saas.get_audit_logs, name="admin-audit-logs"),
+    re_path(r"^audit-logs/?$", views_saas.get_audit_logs, name="audit-logs"),
+    # Phase 3: RBAC, Invitations, Bulk Import, Student Lifecycle & Parents
+    re_path(r"^auth/profile/?$", views_phase3.update_my_profile, name="auth-profile-update"),
+    re_path(r"^auth/accept-invite/?$", views_phase3.accept_invitation, name="auth-accept-invite"),
+    re_path(r"^admin/roles/(?P<pk>[^/]+)/?$", views_phase3.delete_custom_role, name="admin-role-delete"),
+    re_path(r"^admin/roles/?$", views_phase3.CustomRoleListCreateView.as_view(), name="admin-roles"),
+    re_path(r"^admin/invitations/(?P<pk>[^/]+)/?$", views_phase3.delete_invitation, name="admin-invitation-delete"),
+    re_path(r"^admin/invitations/?$", views_phase3.create_invitation, name="admin-invitations"),
+    re_path(r"^users/invite/?$", views_phase3.create_invitation, name="users-invite"),
+    re_path(r"^admin/users/bulk-import/?$", views_phase3.bulk_import_users, name="admin-bulk-import"),
+    re_path(r"^users/bulk-import/?$", views_phase3.bulk_import_users, name="users-bulk-import"),
+    re_path(r"^admin/student-categories/(?P<pk>[^/]+)/?$", views_phase3.delete_student_category, name="admin-student-cat-delete"),
+    re_path(r"^admin/student-categories/?$", views_phase3.StudentCategoryListCreateView.as_view(), name="admin-student-cats"),
+    re_path(r"^admin/parents/?$", views_phase3.list_parents, name="admin-parents"),
+    re_path(r"^students/promote/?$", views_phase3.promote_students, name="students-promote"),
+    re_path(r"^students/documents/(?P<doc_id>[^/]+)/?$", views_phase3.delete_student_document, name="student-doc-delete"),
+    re_path(r"^students/(?P<student_id>[^/]+)/documents/?$", views_phase3.StudentDocumentListCreateView.as_view(), name="student-docs"),
+    re_path(r"^students/(?P<student_id>[^/]+)/transfers/?$", views_phase3.list_student_transfers, name="student-transfers"),
+    re_path(r"^students/(?P<pk>[^/]+)/transfer/?$", views_phase3.transfer_student, name="student-transfer"),
+    # Parent Portal (Phase 10)
+    re_path(r"^parent/children/?$", views_parent_portal.parent_children_view),
+    re_path(r"^parent/homework/?$", views_parent_portal.parent_homework_view),
+    re_path(r"^parent/timetable/?$", views_parent_portal.parent_timetable_view),
+    re_path(r"^parent/bus-tracking/?$", views_parent_portal.parent_bus_tracking_view),
+    re_path(r"^parent/leave-requests/?$", views_parent_portal.parent_leave_requests_view),
+    # Student Portal (Phase 9)
+    re_path(r"^student/portal/summary/?$", views_student_portal.student_portal_summary_view),
+    # QR Verification
+    re_path(r"^verify/(?P<kind>student|staff)/(?P<pk>[^/]+)/?$", views_qr.verify_qr_view),
+    re_path(r"^attendance/qr-scan/?$", views_qr.qr_scan_attendance_view),
+]

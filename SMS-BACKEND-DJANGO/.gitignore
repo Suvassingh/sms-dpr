@@ -1,0 +1,38 @@
+# Secrets / env
+.env
+.env.*
+!.env.example
+
+# Database
+*.sqlite3
+*.sqlite3-journal
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Static / media
+staticfiles/
+uploads/
+
+# Tests (do not push)
+test_*.py
+*_test.py
+tests/
+conftest.py
+pytest.ini
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*.log
+
+# Markdown (do not push)
+*.md

@@ -1,0 +1,31 @@
+from django.urls import re_path
+from apps.fees import views, views_phase4, views_gateways
+
+urlpatterns = [
+    re_path(r"^fees/assign/?$", views_phase4.assign_fee_to_students, name="fees-assign"),
+    re_path(r"^fees/checkout/?$", views_phase4.create_checkout_order, name="fees-checkout"),
+    re_path(r"^fees/verify-online-payment/?$", views_phase4.verify_nepali_payment, name="fees-verify-online"),
+    re_path(r"^fees/verify-nepali-payment/?$", views_phase4.verify_nepali_payment, name="fees-verify-nepali"),
+    re_path(r"^fees/webhook/?$", views_phase4.payment_webhook, name="fees-webhook"),
+    re_path(r"^finance/expenses/(?P<pk>[^/]+)/?$", views_phase4.delete_expense, name="finance-expense-delete"),
+    re_path(r"^finance/expenses/?$", views_phase4.ExpenseListCreateView.as_view(), name="finance-expenses"),
+    re_path(r"^finance/income/(?P<pk>[^/]+)/?$", views_phase4.delete_income, name="finance-income-delete"),
+    re_path(r"^finance/income/?$", views_phase4.IncomeListCreateView.as_view(), name="finance-income"),
+    re_path(r"^finance/summary/?$", views_phase4.finance_pnl_summary, name="finance-summary"),
+    re_path(r"^finance/gateway/?$", views_phase4.PaymentGatewayView.as_view(), name="finance-gateway"),
+    re_path(r"^finance/esewa/initiate/?$", views_gateways.esewa_initiate_view, name="esewa-initiate"),
+    re_path(r"^finance/khalti/initiate/?$", views_gateways.khalti_initiate_view, name="khalti-initiate"),
+    re_path(r"^fees/structure/?$", views.FeeStructureListCreateView.as_view(), name="fees-structure-list"),
+    re_path(r"^fees/structure/(?P<pk>[^/]+)/?$", views.FeeStructureDetailView.as_view(), name="fees-structure-detail"),
+    re_path(r"^fees/concessions/?$", views.ConcessionListCreateView.as_view(), name="fees-concessions-list"),
+    re_path(r"^fees/concessions/(?P<pk>[^/]+)/?$", views.ConcessionDetailView.as_view(), name="fees-concessions-detail"),
+    re_path(r"^fees/collect/?$", views.collect_fee, name="fees-collect"),
+    re_path(r"^fees/all/?$", views.get_all_fees, name="fees-all"),
+    re_path(r"^fees/pending/?$", views.get_pending_fees, name="fees-pending"),
+    re_path(r"^fees/analytics/?$", views.get_fee_analytics, name="fees-analytics"),
+    re_path(r"^fees/pay/?$", views.student_self_pay, name="fees-student-pay"),
+    re_path(r"^fees/parent-pay/(?P<student_id>[^/]+)/?$", views.parent_pay_fee, name="fees-parent-pay"),
+    re_path(r"^fees/student/me/?$", views.get_student_fees, name="fees-student-me"),
+    re_path(r"^fees/student/(?P<student_id>[^/]+)/?$", views.get_student_fees, name="fees-student"),
+    re_path(r"^fees/(?P<pk>[^/]+)/?$", views.FeePaymentDetailView.as_view(), name="fees-detail"),
+]
