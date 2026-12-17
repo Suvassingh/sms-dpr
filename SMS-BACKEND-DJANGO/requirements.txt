@@ -17,3 +17,4 @@ whitenoise>=6.5
 openpyxl>=3.1
 gunicorn>=21.2
 uvicorn[standard]>=0.29
+django-jazzmin>=2.6
