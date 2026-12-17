@@ -103,10 +103,37 @@ class BookListCreateView(APIView):
 @api_view(["POST"])
 @permission_classes([is_role("schooladmin", "teacher"), has_teacher_perm("canManageLibrary")])
 def issue_book(request):
+    from apps.accounts.models import StudentProfile, TeacherProfile, User
+
     book_id = request.data.get("bookId")
-    issued_to = request.data.get("issuedTo")
+    issued_to_raw = (request.data.get("issuedTo") or "").strip()
     issued_to_model = request.data.get("issuedToModel") or "Student"
     due_date = request.data.get("dueDate")
+
+    if not issued_to_raw:
+        return fail("Borrower ID is required.", 400)
+
+    target_user = None
+    # 1. Try StudentProfile.student_id (e.g. STU-2026-0001)
+    sp = StudentProfile.objects.select_related("user").filter(student_id__iexact=issued_to_raw, school=request.school).first()
+    if sp:
+        target_user = sp.user
+    # 2. Try TeacherProfile.teacher_id (e.g. TCH-2026-0001)
+    if not target_user:
+        tp = TeacherProfile.objects.select_related("user").filter(teacher_id__iexact=issued_to_raw, school=request.school).first()
+        if tp:
+            target_user = tp.user
+    # 3. Try User.id (UUID) or email
+    if not target_user:
+        try:
+            target_user = User.objects.filter(id=issued_to_raw, school=request.school).first()
+        except Exception:
+            target_user = None
+    if not target_user:
+        target_user = User.objects.filter(email__iexact=issued_to_raw, school=request.school).first()
+    if not target_user:
+        return fail("Borrower not found. Enter a valid Student ID, Teacher ID, or email.", 400)
+
     with transaction.atomic():
         book = Book.objects.select_for_update().filter(id=book_id, school=request.school).first()
         if not book or book.available_copies < 1:
@@ -116,7 +143,7 @@ def issue_book(request):
         issue = BookIssue.objects.create(
             school=request.school,
             book=book,
-            issued_to_id=issued_to,
+            issued_to=target_user,
             issued_to_model=issued_to_model,
             due_date=_parse_dt(due_date),
             issued_by=request.user,
