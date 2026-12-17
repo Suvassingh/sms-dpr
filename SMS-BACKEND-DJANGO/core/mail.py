@@ -1,4 +1,6 @@
 import logging
+import os
+import httpx
 from django.conf import settings
 from django.core.mail import send_mail
 
@@ -7,6 +9,35 @@ logger = logging.getLogger(__name__)
 
 def _send(to: str, subject: str, html: str):
     if not to:
+        return
+    brevo_key = os.environ.get("BREVO_API_KEY", "").strip()
+    if brevo_key:
+        sender_email = (
+            os.environ.get("BREVO_SENDER_EMAIL", "").strip()
+            or getattr(settings, "DEFAULT_FROM_EMAIL", "")
+            or settings.EMAIL_HOST_USER
+        )
+        sender_name = os.environ.get("BREVO_SENDER_NAME", "SajiloPathshala").strip() or "SajiloPathshala"
+        try:
+            resp = httpx.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={
+                    "api-key": brevo_key,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                json={
+                    "sender": {"name": sender_name, "email": sender_email},
+                    "to": [{"email": to}],
+                    "subject": subject,
+                    "htmlContent": html,
+                },
+                timeout=10.0,
+            )
+            if resp.status_code >= 400:
+                logger.error("[Brevo error] status=%s body=%s", resp.status_code, resp.text)
+        except Exception as exc:
+            logger.error("[Brevo exception] to=%s err=%s", to, exc)
         return
     if not settings.EMAIL_HOST_USER:
         logger.info("[Mail skipped] to=%s subject=%s", to, subject)
