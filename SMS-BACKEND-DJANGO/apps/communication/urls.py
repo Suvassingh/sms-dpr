@@ -20,6 +20,8 @@ urlpatterns = [
     re_path(r"^chat/unread/?$", views_chat.get_unread_count, name="chat-unread"),
     re_path(r"^chat/messages/(?P<message_id>[^/]+)/?$", views_chat.delete_message, name="chat-message-delete"),
     # Notifications, Providers & Templates
+    re_path(r"^notifications/send/?$", views_notifications.send_direct_notification_view, name="notifications-send"),
+    re_path(r"^notifications/logs/?$", views_notifications.notification_logs_view, name="notifications-logs"),
     re_path(r"^notifications/broadcast/?$", views_notifications.broadcast_notification_view, name="notifications-broadcast"),
     re_path(r"^notifications/read-all/?$", views_notifications.notifications_read_all_view, name="notifications-read-all"),
     re_path(r"^notifications/(?P<pk>[^/]+)/read/?$", views_notifications.notification_read_view, name="notification-read"),

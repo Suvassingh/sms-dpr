@@ -3,5 +3,5 @@
 .env.*
 !.env.example
 
-# Documentation / Markdown (do not push)
+# Documentation / Markdown 
 *.md

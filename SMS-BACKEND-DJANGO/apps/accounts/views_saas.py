@@ -1,6 +1,12 @@
+import base64
+import io
+import os
+import socket
 from datetime import date
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
@@ -74,6 +80,26 @@ def serialize_audit(a: AuditLog) -> dict:
     }
 
 
+def resolve_school_logo(school) -> str:
+    if not school:
+        return ""
+    if getattr(school, "logo_file", None) and school.logo_file.name:
+        try:
+            if os.path.exists(school.logo_file.path):
+                return school.logo or school.logo_file.url
+        except Exception:
+            pass
+    try:
+        from apps.platform.models import TenantCustomization
+
+        backup = TenantCustomization.objects.filter(school=school, key="branding_logo_backup").first()
+        if backup and isinstance(backup.config, dict) and backup.config.get("dataUri"):
+            return backup.config["dataUri"]
+    except Exception:
+        pass
+    return school.logo or ""
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def get_school_config(request):
@@ -84,11 +110,64 @@ def get_school_config(request):
     sub = getattr(school, "subscription", None)
     included_modules = (sub.plan.included_modules or []) if (sub and sub.plan) else []
     usage = get_school_usage_summary(school)
+
+    from apps.platform.models import TenantCustomization
+    from apps.platform.models_enterprise import Branch
+
+    cust_qs = (
+        TenantCustomization.objects.filter(school=school)
+        .exclude(key__in=["branding_logo_backup", "domain_config", "onboarding_template"])
+        .order_by("key")
+    )
+    customizations = [
+        {
+            "_id": str(c.id),
+            "id": str(c.id),
+            "key": c.key,
+            "config": c.config or {},
+            "updatedAt": c.updated_at.isoformat() if c.updated_at else None,
+        }
+        for c in cust_qs
+    ]
+    customizations_map = {c["key"]: c["config"] for c in customizations}
+    tpl_cust = TenantCustomization.objects.filter(school=school, key="onboarding_template").first()
+    onboarding_tpl = tpl_cust.config if (tpl_cust and isinstance(tpl_cust.config, dict)) else None
+    branches_qs = Branch.objects.filter(school=school, is_active=True).order_by("-is_main", "name")
+    branches = [
+        {
+            "_id": str(b.id),
+            "id": str(b.id),
+            "name": b.name,
+            "code": b.code,
+            "isMain": b.is_main,
+            "isActive": b.is_active,
+        }
+        for b in branches_qs
+    ]
+    user_branch = getattr(request.user, "branch", None) if getattr(request.user, "branch_id", None) else None
+    assigned_branch = (
+        {
+            "_id": str(user_branch.id),
+            "id": str(user_branch.id),
+            "name": user_branch.name,
+            "code": user_branch.code,
+        }
+        if user_branch
+        else None
+    )
+
     return ok(
         data={
+            "schoolId": str(school.id),
             "schoolName": school.school_name,
             "schoolCode": school.school_code,
-            "logo": school.logo,
+            "schoolEmail": school.school_email,
+            "schoolPhone": school.school_phone,
+            "schoolAddress": school.school_address,
+            "website": school.website,
+            "subdomain": school.subdomain,
+            "customDomain": school.custom_domain,
+            "logo": resolve_school_logo(school),
             "primaryColor": school.primary_color,
             "secondaryColor": school.secondary_color,
             "status": school.status,
@@ -98,6 +177,12 @@ def get_school_config(request):
             "settings": serialize_settings(st),
             "currentSession": serialize_session(current) if current else None,
             "sessions": [serialize_session(s) for s in sessions],
+            "customizations": customizations,
+            "customizationsMap": customizations_map,
+            "onboardingTemplate": onboarding_tpl,
+            "domainConfig": _build_domain_payload(school, request),
+            "branches": branches,
+            "assignedBranch": assigned_branch,
         }
     )
 
@@ -164,8 +249,49 @@ class SchoolLogoUploadView(APIView):
         school.save(update_fields=["logo_file"])
         school.logo = request.build_absolute_uri(school.logo_file.url)
         school.save(update_fields=["logo"])
+
+        try:
+            from PIL import Image
+            from apps.platform.models import TenantCustomization
+
+            school.logo_file.open("rb")
+            img = Image.open(school.logo_file)
+            img.thumbnail((200, 200))
+            buf = io.BytesIO()
+            if img.mode not in ("RGB", "RGBA"):
+                img = img.convert("RGBA")
+            img.save(buf, format="PNG")
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            TenantCustomization.objects.update_or_create(
+                school=school,
+                key="branding_logo_backup",
+                defaults={"config": {"dataUri": f"data:image/png;base64,{b64}"}},
+            )
+            school.logo_file.close()
+        except Exception:
+            pass
+
         log_audit(request, "school.logo_updated", "School", str(school.id))
         return ok(data={"logo": school.logo}, message="School logo updated.")
+
+    def delete(self, request):
+        school = request.school
+        if getattr(school, "logo_file", None):
+            try:
+                school.logo_file.delete(save=False)
+            except Exception:
+                pass
+        school.logo_file = None
+        school.logo = ""
+        school.save(update_fields=["logo_file", "logo"])
+        try:
+            from apps.platform.models import TenantCustomization
+
+            TenantCustomization.objects.filter(school=school, key="branding_logo_backup").delete()
+        except Exception:
+            pass
+        log_audit(request, "school.logo_removed", "School", str(school.id))
+        return ok(data={"logo": ""}, message="School logo removed.")
 
 
 class AcademicSessionListCreateView(APIView):
@@ -279,3 +405,157 @@ def get_audit_logs(request):
         limit=limit,
         totalPages=total_pages,
     )
+
+
+def _build_domain_payload(school, request=None) -> dict:
+    from apps.platform.models import TenantCustomization
+
+    base_domain = (getattr(settings, "PLATFORM_BASE_DOMAIN", "") or "sajilopathshala.com").strip().lower()
+    cname_target = f"domains.{base_domain}"
+    token = f"sms-verify-{school.id.hex[:16]}"
+    cust = TenantCustomization.objects.filter(school=school, key="domain_config").first()
+    cfg = dict(cust.config) if (cust and isinstance(cust.config, dict)) else {}
+    cfg.setdefault("verificationToken", token)
+    cfg.setdefault("customDomainVerified", False)
+
+    subdomain = school.subdomain or ""
+    custom_domain = school.custom_domain or ""
+    preview_path = f"/login?school={subdomain}" if subdomain else "/login"
+    return {
+        "subdomain": subdomain,
+        "subdomainUrl": f"https://{subdomain}.{base_domain}" if subdomain else "",
+        "platformBaseDomain": base_domain,
+        "previewPath": preview_path,
+        "customDomain": custom_domain,
+        "customDomainVerified": bool(cfg.get("customDomainVerified", False)) if custom_domain else False,
+        "verificationToken": cfg.get("verificationToken", token),
+        "cnameTarget": cname_target,
+        "verifiedAt": cfg.get("verifiedAt"),
+        "lastCheckedAt": cfg.get("lastCheckedAt"),
+        "dnsRecords": [
+            {"type": "CNAME", "host": custom_domain or "portal.yourschool.edu", "value": cname_target},
+            {"type": "TXT", "host": f"_sms-verify.{custom_domain}" if custom_domain else "_sms-verify", "value": cfg.get("verificationToken", token)},
+        ],
+    }
+
+
+class SchoolDomainConfigView(APIView):
+    permission_classes = [is_role("schooladmin")]
+
+    def get(self, request):
+        return ok(data=_build_domain_payload(request.school, request))
+
+    def put(self, request):
+        from apps.platform.models import TenantCustomization
+        from apps.platform.services import validate_and_normalize_domains
+
+        school = request.school
+        has_sub = "subdomain" in request.data
+        has_cd = "customDomain" in request.data
+        clean_sub, clean_cd, err = validate_and_normalize_domains(
+            school=school,
+            subdomain_raw=request.data.get("subdomain") if has_sub else school.subdomain,
+            custom_domain_raw=request.data.get("customDomain") if has_cd else school.custom_domain,
+            check_sub=has_sub,
+            check_cd=has_cd,
+        )
+        if err:
+            return fail(err, 400)
+
+        old_cd = (school.custom_domain or "").lower()
+        if has_sub:
+            school.subdomain = clean_sub
+        if has_cd:
+            school.custom_domain = clean_cd
+        school.save(update_fields=["subdomain", "custom_domain"])
+
+        new_cd = (school.custom_domain or "").lower()
+        cust, _ = TenantCustomization.objects.get_or_create(
+            school=school,
+            key="domain_config",
+            defaults={"config": {"verificationToken": f"sms-verify-{school.id.hex[:16]}", "customDomainVerified": False}},
+        )
+        cfg = dict(cust.config or {})
+        cfg.setdefault("verificationToken", f"sms-verify-{school.id.hex[:16]}")
+        if old_cd != new_cd:
+            cfg["customDomainVerified"] = False
+            cfg["verifiedAt"] = None
+        cust.config = cfg
+        cust.approved_by = request.user
+        cust.save()
+
+        log_audit(
+            request,
+            "school.domain_updated",
+            "School",
+            str(school.id),
+            {"subdomain": school.subdomain or "", "customDomain": school.custom_domain or ""},
+        )
+        return ok(data=_build_domain_payload(school, request), message="Domain configuration saved.")
+
+
+@api_view(["POST"])
+@permission_classes([is_role("schooladmin")])
+def verify_school_domain(request):
+    from apps.platform.models import TenantCustomization
+
+    school = request.school
+    if not school.custom_domain and not school.subdomain:
+        return fail("Configure a subdomain or custom domain first.", 400)
+
+    cust, _ = TenantCustomization.objects.get_or_create(
+        school=school,
+        key="domain_config",
+        defaults={"config": {"verificationToken": f"sms-verify-{school.id.hex[:16]}", "customDomainVerified": False}},
+    )
+    cfg = dict(cust.config or {})
+    now_iso = timezone.now().isoformat()
+    cfg["lastCheckedAt"] = now_iso
+
+    if not school.custom_domain:
+        cfg["customDomainVerified"] = False
+        cust.config = cfg
+        cust.save()
+        log_audit(request, "school.domain_verified", "School", str(school.id), {"subdomain": school.subdomain})
+        payload = _build_domain_payload(school, request)
+        payload["dnsResolved"] = True
+        payload["resolvedIps"] = []
+        payload["verified"] = True
+        payload["domain"] = school.subdomain
+        return ok(data=payload, message=f"Subdomain '{school.subdomain}' is active.")
+
+    resolved_ips: list[str] = []
+    dns_resolved = False
+    try:
+        _, _, resolved_ips = socket.gethostbyname_ex(school.custom_domain)
+        dns_resolved = len(resolved_ips) > 0
+    except Exception:
+        dns_resolved = False
+
+    confirm_dns = bool(request.data.get("confirmDns"))
+    verified = dns_resolved or confirm_dns
+    cfg["customDomainVerified"] = verified
+    if verified:
+        cfg["verifiedAt"] = now_iso
+    cust.config = cfg
+    cust.approved_by = request.user
+    cust.save()
+
+    log_audit(
+        request,
+        "school.domain_verified" if verified else "school.domain_check_pending",
+        "School",
+        str(school.id),
+        {"customDomain": school.custom_domain, "verified": verified, "dnsResolved": dns_resolved},
+    )
+    payload = _build_domain_payload(school, request)
+    payload["dnsResolved"] = dns_resolved
+    payload["resolvedIps"] = resolved_ips
+    payload["verified"] = verified
+    payload["domain"] = school.custom_domain
+    msg = (
+        f"Custom domain '{school.custom_domain}' verified successfully."
+        if verified
+        else f"DNS records for '{school.custom_domain}' have not propagated yet. Point your CNAME/TXT records and retry (or confirm DNS verification)."
+    )
+    return ok(data=payload, message=msg)

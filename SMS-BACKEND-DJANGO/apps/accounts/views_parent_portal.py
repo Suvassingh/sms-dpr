@@ -97,10 +97,15 @@ def parent_bus_tracking_view(request):
             {
                 "_id": str(t.id),
                 "routeName": t.route.route_name,
-                "vehiclePlate": t.vehicle.plate_number if t.vehicle else "",
-                "driverName": t.driver.name if t.driver else "",
+                "tripType": t.trip_type,
+                "vehiclePlate": t.vehicle.plate_number if t.vehicle else t.route.vehicle_no,
+                "driverName": t.driver.name if t.driver else t.route.driver_name,
+                "driverPhone": t.driver.phone if t.driver else t.route.driver_phone,
+                "attendantName": t.attendant_name,
                 "status": t.status,
                 "currentStop": t.current_stop,
+                "etaMinutes": t.eta_minutes,
+                "delayNote": t.delay_note,
                 "updatedAt": t.updated_at.isoformat(),
             }
             for t in trips

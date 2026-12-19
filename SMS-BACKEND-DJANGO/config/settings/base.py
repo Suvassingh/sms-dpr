@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+from corsheaders.defaults import default_headers
 import environ
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -123,6 +124,7 @@ CORS_ALLOWED_ORIGINS = [u.strip() for u in CLIENT_URL.split(",") if u.strip() an
 if CLIENT_URL.strip() == "*":
     CORS_ALLOW_ALL_ORIGINS = True
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = (*default_headers, "x-branch-id", "x-api-key")
 
 # JWT
 JWT_SECRET = env("JWT_SECRET", default="SECRET_KEY")
@@ -144,6 +146,7 @@ GROQ_API_KEY = env("GROQ_API_KEY", default="")
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "core.authentication.JWTAuthentication",
+        "core.authentication.TenantAPIKeyAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",

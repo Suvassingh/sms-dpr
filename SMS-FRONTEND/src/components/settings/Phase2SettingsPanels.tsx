@@ -56,6 +56,7 @@ export function NotificationGatewaysAndTemplatesPanel() {
   });
   const [savingProv, setSavingProv] = useState(false);
   const [testingChannel, setTestingChannel] = useState<string | null>(null);
+  const [testRecipient, setTestRecipient] = useState("");
 
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [tplForm, setTplForm] = useState({
@@ -116,7 +117,10 @@ export function NotificationGatewaysAndTemplatesPanel() {
   const handleTest = async (channel: "in_app" | "email" | "sms") => {
     setTestingChannel(channel);
     try {
-      const res = await api.post("/notification-providers/test", { channel });
+      const res = await api.post("/notification-providers/test", {
+        channel,
+        recipient: testRecipient.trim() || undefined,
+      });
       toast.success(res.data?.message || `Test ${channel} alert sent.`);
     } catch (err: any) {
       toast.error(err?.response?.data?.message || "Test dispatch failed.");
@@ -166,7 +170,13 @@ export function NotificationGatewaysAndTemplatesPanel() {
           <CardTitle className="text-base font-semibold flex items-center gap-2">
             <Mail className="h-4 w-4 text-primary" /> Email (SMTP) & SMS Gateway Providers
           </CardTitle>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              placeholder="Optional test email / phone"
+              value={testRecipient}
+              onChange={(e) => setTestRecipient(e.target.value)}
+              className="w-48 h-8 text-xs"
+            />
             <Button
               size="sm"
               variant="outline"
@@ -207,6 +217,17 @@ export function NotificationGatewaysAndTemplatesPanel() {
               />
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Email Provider</Label>
+                <Select value={provider.emailProvider} onValueChange={(v) => setProvider({ ...provider, emailProvider: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="smtp">Custom SMTP / Brevo Fallback</SelectItem>
+                    <SelectItem value="sendgrid">SendGrid HTTP API</SelectItem>
+                    <SelectItem value="console">Console / Dev Log</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               <div className="space-y-1">
                 <Label className="text-xs text-muted-foreground">SMTP Host</Label>
                 <Input
@@ -287,13 +308,24 @@ export function NotificationGatewaysAndTemplatesPanel() {
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">API Token / Key</Label>
+                <Label className="text-xs text-muted-foreground">API Token / Key (Twilio SID)</Label>
                 <Input
                   placeholder="SMS API Token"
                   value={provider.smsApiKey}
                   onChange={(e) => setProvider({ ...provider, smsApiKey: e.target.value })}
                 />
               </div>
+              {provider.smsProvider === "twilio" && (
+                <div className="space-y-1 md:col-span-3">
+                  <Label className="text-xs text-muted-foreground">Twilio Auth Token (API Secret)</Label>
+                  <Input
+                    type="password"
+                    placeholder="Twilio Auth Token (leave blank to keep existing)"
+                    value={provider.smsApiSecret}
+                    onChange={(e) => setProvider({ ...provider, smsApiSecret: e.target.value })}
+                  />
+                </div>
+              )}
             </div>
           </div>
 
@@ -680,19 +712,39 @@ export function BackupAndExportPanel() {
 
 export function BroadcastAlertCard() {
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
+  const [mode, setMode] = useState<"broadcast" | "direct">("broadcast");
   const [templateCode, setTemplateCode] = useState("__custom__");
   const [targetRole, setTargetRole] = useState("all");
+  const [targetClass, setTargetClass] = useState("");
+  const [directEmail, setDirectEmail] = useState("");
+  const [directPhone, setDirectPhone] = useState("");
   const [category, setCategory] = useState("announcement");
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
   const [channels, setChannels] = useState<string[]>(["in_app", "email"]);
   const [sending, setSending] = useState(false);
 
+  const [logs, setLogs] = useState<any[]>([]);
+  const [logChannel, setLogChannel] = useState("all");
+  const [logSummary, setLogSummary] = useState({ emailCount: 0, smsCount: 0 });
+
+  const loadLogs = (ch = logChannel) => {
+    api
+      .get(`/notifications/logs?channel=${ch}`)
+      .then((res) => {
+        setLogs(res.data?.data || []);
+        setLogSummary(res.data?.summary || { emailCount: 0, smsCount: 0 });
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
     api
       .get("/notification-templates")
       .then((res) => setTemplates(res.data?.data || []))
       .catch(() => {});
+    loadLogs("all");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const toggleChannel = (ch: string) => {
@@ -700,6 +752,38 @@ export function BroadcastAlertCard() {
   };
 
   const handleBroadcast = async () => {
+    if (mode === "direct") {
+      if (!message.trim()) {
+        toast.error("Message is required.");
+        return;
+      }
+      if (!directEmail.trim() && !directPhone.trim()) {
+        toast.error("Enter a recipient email and/or phone number.");
+        return;
+      }
+      setSending(true);
+      try {
+        const res = await api.post("/notifications/send", {
+          toEmail: directEmail.trim(),
+          toPhone: directPhone.trim(),
+          subject: title.trim() || "School Notification",
+          message: message.trim(),
+          channels: channels.filter((c) => c !== "in_app").length ? channels : ["email", "sms"],
+        });
+        toast.success(res.data?.message || "Notification sent!");
+        setDirectEmail("");
+        setDirectPhone("");
+        setTitle("");
+        setMessage("");
+        loadLogs(logChannel);
+      } catch (err: any) {
+        toast.error(err?.response?.data?.message || "Send failed.");
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
     if (templateCode === "__custom__" && (!title.trim() || !message.trim())) {
       toast.error("Enter title and message, or pick a saved template.");
       return;
@@ -712,6 +796,7 @@ export function BroadcastAlertCard() {
     try {
       const res = await api.post("/notifications/broadcast", {
         targetRole,
+        targetClass: targetClass.trim(),
         category,
         channels,
         templateCode: templateCode !== "__custom__" ? templateCode : "",
@@ -721,6 +806,7 @@ export function BroadcastAlertCard() {
       toast.success(res.data?.message || "Broadcast dispatched!");
       setTitle("");
       setMessage("");
+      loadLogs(logChannel);
     } catch (err: any) {
       toast.error(err?.response?.data?.message || "Broadcast failed.");
     } finally {
@@ -729,103 +815,173 @@ export function BroadcastAlertCard() {
   };
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base font-semibold flex items-center gap-2">
-          <Send className="h-4 w-4 text-primary" /> Send Omnichannel Broadcast (In-App · Email · SMS)
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Target Audience</Label>
-            <Select value={targetRole} onValueChange={setTargetRole}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All School Users</SelectItem>
-                <SelectItem value="parent">Parents</SelectItem>
-                <SelectItem value="student">Students</SelectItem>
-                <SelectItem value="teacher">Teachers</SelectItem>
-              </SelectContent>
-            </Select>
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <CardTitle className="text-base font-semibold flex items-center gap-2">
+            <Send className="h-4 w-4 text-primary" /> Send Email, SMS &amp; In-App Alerts
+          </CardTitle>
+          <div className="flex gap-1.5">
+            <Button size="sm" variant={mode === "broadcast" ? "default" : "outline"} onClick={() => setMode("broadcast")} className="h-7 text-xs">
+              Role / Class Broadcast
+            </Button>
+            <Button size="sm" variant={mode === "direct" ? "default" : "outline"} onClick={() => setMode("direct")} className="h-7 text-xs">
+              Direct Email / SMS
+            </Button>
           </div>
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Category</Label>
-            <Select value={category} onValueChange={setCategory}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="announcement">General Announcement</SelectItem>
-                <SelectItem value="fee">Fee Reminder</SelectItem>
-                <SelectItem value="exam">Exam Notification</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Use Saved Template</Label>
-            <Select value={templateCode} onValueChange={setTemplateCode}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__custom__">— Custom Message —</SelectItem>
-                {templates.map((t) => (
-                  <SelectItem key={t._id} value={t.code}>
-                    {t.name} ({t.code})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {mode === "broadcast" ? (
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Target Audience</Label>
+                <Select value={targetRole} onValueChange={setTargetRole}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All School Users</SelectItem>
+                    <SelectItem value="parent">Parents</SelectItem>
+                    <SelectItem value="student">Students</SelectItem>
+                    <SelectItem value="teacher">Teachers</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Class Filter (Optional)</Label>
+                <Input placeholder="e.g. 10" value={targetClass} onChange={(e) => setTargetClass(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Category</Label>
+                <Select value={category} onValueChange={setCategory}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="announcement">General Announcement</SelectItem>
+                    <SelectItem value="fee">Fee Reminder</SelectItem>
+                    <SelectItem value="exam">Exam Notification</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Use Saved Template</Label>
+                <Select value={templateCode} onValueChange={setTemplateCode}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__custom__">— Custom Message —</SelectItem>
+                    {templates.map((t) => (
+                      <SelectItem key={t._id} value={t.code}>{t.name} ({t.code})</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Recipient Email</Label>
+                <Input type="email" placeholder="parent@example.com" value={directEmail} onChange={(e) => setDirectEmail(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Recipient Phone (SMS)</Label>
+                <Input placeholder="+9779800000000" value={directPhone} onChange={(e) => setDirectPhone(e.target.value)} />
+              </div>
+            </div>
+          )}
 
-        {templateCode === "__custom__" && (
-          <div className="space-y-2">
-            <Input
-              placeholder="Alert Title (supports {{name}}, {{school}})"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-            <Textarea
-              rows={2}
-              placeholder="Message content..."
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-            />
-          </div>
-        )}
+          {(mode === "direct" || templateCode === "__custom__") && (
+            <div className="space-y-2">
+              <Input
+                placeholder="Alert Subject / Title (supports {{name}}, {{school}})"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+              <Textarea
+                rows={2}
+                placeholder="Message content..."
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+              />
+            </div>
+          )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">Channels:</span>
-            {[
-              { id: "in_app", label: "In-App" },
-              { id: "email", label: "Email" },
-              { id: "sms", label: "SMS" },
-            ].map((ch) => (
-              <button
-                key={ch.id}
-                type="button"
-                onClick={() => toggleChannel(ch.id)}
-                className={`px-2.5 py-1 rounded-md text-xs border ${
-                  channels.includes(ch.id)
-                    ? "bg-primary text-primary-foreground border-primary"
-                    : "bg-background text-muted-foreground"
-                }`}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-muted-foreground">Channels:</span>
+              {[
+                ...(mode === "broadcast" ? [{ id: "in_app", label: "In-App" }] : []),
+                { id: "email", label: "Email" },
+                { id: "sms", label: "SMS" },
+              ].map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => toggleChannel(ch.id)}
+                  className={`px-2.5 py-1 rounded-md text-xs border ${
+                    channels.includes(ch.id)
+                      ? "bg-primary text-primary-foreground border-primary"
+                      : "bg-background text-muted-foreground"
+                  }`}
+                >
+                  {ch.label}
+                </button>
+              ))}
+            </div>
+            <Button size="sm" onClick={handleBroadcast} disabled={sending} className="gap-1.5">
+              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              {mode === "direct" ? "Send Direct Alert" : "Dispatch Broadcast"}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Email & SMS Delivery History (CM-03, CM-04) */}
+      <Card>
+        <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3">
+          <CardTitle className="text-sm font-semibold">
+            Email &amp; SMS Delivery History ({logSummary.emailCount} Email · {logSummary.smsCount} SMS)
+          </CardTitle>
+          <div className="flex gap-1.5">
+            {(["all", "email", "sms"] as const).map((ch) => (
+              <Button
+                key={ch}
+                size="sm"
+                variant={logChannel === ch ? "default" : "outline"}
+                className="h-7 text-xs uppercase"
+                onClick={() => {
+                  setLogChannel(ch);
+                  loadLogs(ch);
+                }}
               >
-                {ch.label}
-              </button>
+                {ch}
+              </Button>
             ))}
           </div>
-          <Button size="sm" onClick={handleBroadcast} disabled={sending} className="gap-1.5">
-            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            Dispatch Broadcast
-          </Button>
-        </div>
-      </CardContent>
-    </Card>
+        </CardHeader>
+        <CardContent className="space-y-2 max-h-72 overflow-y-auto">
+          {logs.length === 0 ? (
+            <p className="text-xs text-muted-foreground py-4 text-center">No Email/SMS dispatches logged yet.</p>
+          ) : (
+            logs.map((l) => (
+              <div key={l._id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded border text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="uppercase text-[10px]">{l.channel}</Badge>
+                    <span className="font-medium truncate">{l.recipient}</span>
+                    {l.subject && <span className="text-muted-foreground truncate">· {l.subject}</span>}
+                  </div>
+                  <p className="text-muted-foreground truncate">{l.message}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Badge variant={l.delivered ? "secondary" : "destructive"} className="text-[10px]">
+                    {l.delivered ? `Sent (${l.provider})` : "Failed"}
+                  </Badge>
+                  <span className="text-[10px] text-muted-foreground">
+                    {l.createdAt ? new Date(l.createdAt).toLocaleString() : ""}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
+    </div>
   );
 }

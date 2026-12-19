@@ -1,9 +1,16 @@
 import { useEffect, useState } from "react";
-import { Search, Bell, ChevronDown, CheckCheck } from "lucide-react";
+import { Search, Bell, ChevronDown, CheckCheck, Building2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Popover,
   PopoverContent,
@@ -28,9 +35,14 @@ export function TopNavbar() {
   const { user } = useAuth();
   const [sessionName, setSessionName] = useState<string>("");
   const [cfgSchoolName, setCfgSchoolName] = useState("");
+  const [schoolLogo, setSchoolLogo] = useState("");
+  const [logoErr, setLogoErr] = useState(false);
   const [notifs, setNotifs] = useState<NotifItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [branches, setBranches] = useState<{ _id: string; name: string; code: string; isMain?: boolean }[]>([]);
+  const [assignedBranch, setAssignedBranch] = useState<{ _id: string; name: string; code: string } | null>(null);
+  const [activeBranch, setActiveBranch] = useState<string>(() => localStorage.getItem("sms_active_branch") || "all");
 
   const loadNotifications = () => {
     if (!user || user.role === "platformadmin") return;
@@ -44,19 +56,46 @@ export function TopNavbar() {
       .catch(() => {});
   };
 
-  useEffect(() => {
-    if (!user || user.role === "platformadmin") return;
+  const loadSchoolConfig = () => {
+    if (!user || (user.role as string) === "platformadmin") return;
     api
       .get("/school/config")
       .then((res) => {
         const d = res.data?.data;
         if (d?.currentSession?.name) setSessionName(d.currentSession.name);
         if (d?.schoolName || d?.name) setCfgSchoolName(d.schoolName || d.name);
+        setSchoolLogo(d?.logo || "");
+        setLogoErr(false);
+        setBranches(Array.isArray(d?.branches) ? d.branches : []);
+        setAssignedBranch(d?.assignedBranch || null);
+        if (d?.assignedBranch?._id) {
+          localStorage.removeItem("sms_active_branch");
+          setActiveBranch("all");
+        }
       })
       .catch(() => {});
+  };
+
+  const handleBranchChange = (branchId: string) => {
+    setActiveBranch(branchId);
+    if (!branchId || branchId === "all") {
+      localStorage.removeItem("sms_active_branch");
+    } else {
+      localStorage.setItem("sms_active_branch", branchId);
+    }
+    window.dispatchEvent(new CustomEvent("sms:branch-changed", { detail: branchId }));
+  };
+
+  useEffect(() => {
+    if (!user || (user.role as string) === "platformadmin") return;
+    loadSchoolConfig();
     loadNotifications();
+    window.addEventListener("sms:school-config-updated", loadSchoolConfig);
     const timer = window.setInterval(loadNotifications, 30000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("sms:school-config-updated", loadSchoolConfig);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
 
@@ -102,6 +141,33 @@ export function TopNavbar() {
       </div>
 
       <div className="flex items-center gap-3">
+        {assignedBranch ? (
+          <div
+            className="hidden sm:flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1 text-xs font-medium text-primary"
+            title="Your account is scoped to this campus branch"
+          >
+            <Building2 className="h-3.5 w-3.5" />
+            <span>{assignedBranch.name}</span>
+          </div>
+        ) : (user?.role === "school_admin" || user?.role === "schooladmin") && branches.length > 0 ? (
+          <Select value={activeBranch} onValueChange={handleBranchChange}>
+            <SelectTrigger className="hidden sm:flex h-8 w-44 bg-white border-[#FFE8D6] text-xs">
+              <div className="flex items-center gap-1.5 truncate">
+                <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />
+                <SelectValue placeholder="All Campuses" />
+              </div>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Campuses</SelectItem>
+              {branches.map((b) => (
+                <SelectItem key={b._id} value={b._id}>
+                  {b.name} {b.isMain ? "(Main)" : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+
         <Popover
           open={notifOpen}
           onOpenChange={(o) => {
@@ -184,7 +250,16 @@ export function TopNavbar() {
         </Popover>
 
         <div className="hidden sm:flex items-center gap-2 rounded-lg border border-[#FFE8D6] bg-white px-3 py-1.5 text-sm cursor-pointer hover:bg-secondary transition-colors">
-          <SchoolIcon className="h-4 w-4 text-primary" />
+          {schoolLogo && !logoErr ? (
+            <img
+              src={schoolLogo}
+              alt={schoolName}
+              className="h-5 w-5 rounded object-cover"
+              onError={() => setLogoErr(true)}
+            />
+          ) : (
+            <SchoolIcon className="h-4 w-4 text-primary" />
+          )}
           <span className="text-foreground font-medium">{schoolName}</span>
           {sessionName && (
             <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">

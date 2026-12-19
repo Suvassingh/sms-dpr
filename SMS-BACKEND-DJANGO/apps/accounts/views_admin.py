@@ -18,6 +18,7 @@ from apps.accounts.serializers import (
     serialize_teacher,
 )
 from core.mail import send_credentials_mail
+from core.branch_access import can_access_record_branch, filter_queryset_by_branch, is_user_branch_restricted, resolve_branch_for_write
 from core.permissions import is_role
 from core.limits import check_staff_limit, check_student_limit
 from core.responses import fail, ok
@@ -44,6 +45,24 @@ class AdminProfileView(APIView):
     def put(self, request):
         user = request.user
         school = user.school
+        if "subdomain" in request.data or "customDomain" in request.data:
+            from apps.platform.services import validate_and_normalize_domains
+
+            has_sub = "subdomain" in request.data
+            has_cd = "customDomain" in request.data
+            clean_sub, clean_cd, err = validate_and_normalize_domains(
+                school=school,
+                subdomain_raw=request.data.get("subdomain") if has_sub else school.subdomain,
+                custom_domain_raw=request.data.get("customDomain") if has_cd else school.custom_domain,
+                check_sub=has_sub,
+                check_cd=has_cd,
+            )
+            if err:
+                return fail(err, 400)
+            if has_sub:
+                school.subdomain = clean_sub
+            if has_cd:
+                school.custom_domain = clean_cd
         for body_key, model_field in [
             ("schoolName", "school_name"),
             ("schoolAddress", "school_address"),
@@ -88,10 +107,11 @@ class AdminTeacherListCreateView(APIView):
     def get(self, request):
         qs = (
             TeacherProfile.objects.filter(school=request.school)
-            .select_related("user", "school", "permissions")
+            .select_related("user", "school", "branch", "permissions")
             .prefetch_related("assigned_classes")
             .order_by("-created_at")
         )
+        qs = filter_queryset_by_branch(qs, request, "branch_id")
         is_active = request.query_params.get("isActive")
         if is_active is not None:
             qs = qs.filter(user__is_active=(is_active.lower() == "true"))
@@ -116,6 +136,15 @@ class AdminTeacherListCreateView(APIView):
         if not allowed:
             return fail(msg, 403)
 
+        try:
+            branch = resolve_branch_for_write(
+                request,
+                request.data.get("branchId"),
+                explicit_key_present=("branchId" in request.data),
+            )
+        except ValueError as exc:
+            return fail(str(exc), 400)
+
         class_ids = request.data.get("classIds")
         cls_docs = []
         class_labels = request.data.get("classes") or []
@@ -132,12 +161,14 @@ class AdminTeacherListCreateView(APIView):
                 phone=request.data.get("phone") or "",
                 role="teacher",
                 school=request.school,
+                branch=branch,
                 is_verified=True,
             )
             teacher = TeacherProfile.objects.create(
                 id=user.id,
                 user=user,
                 school=request.school,
+                branch=branch,
                 teacher_id=generate_teacher_id(request.school),
                 subjects=request.data.get("subjects") or [],
                 classes=class_labels,
@@ -163,7 +194,7 @@ class AdminTeacherDetailView(APIView):
 
     def _get_teacher(self, request, pk):
         return (
-            TeacherProfile.objects.select_related("user", "school", "permissions")
+            TeacherProfile.objects.select_related("user", "school", "branch", "permissions")
             .prefetch_related("assigned_classes")
             .filter(user_id=pk, school=request.school)
             .first()
@@ -173,14 +204,25 @@ class AdminTeacherDetailView(APIView):
         teacher = self._get_teacher(request, pk)
         if not teacher:
             return fail("Teacher not found.", 404)
+        if not can_access_record_branch(request, teacher.branch_id or teacher.user.branch_id):
+            return fail("Access denied: Teacher belongs to another branch.", 403)
         return ok(data=serialize_teacher(teacher, populate_school=False, populate_classes=False))
 
     def put(self, request, pk):
         teacher = self._get_teacher(request, pk)
         if not teacher:
             return fail("Teacher not found.", 404)
+        if not can_access_record_branch(request, teacher.branch_id or teacher.user.branch_id):
+            return fail("Access denied: Teacher belongs to another branch.", 403)
 
         user = teacher.user
+        if "branchId" in request.data:
+            try:
+                branch = resolve_branch_for_write(request, request.data.get("branchId"), explicit_key_present=True)
+            except ValueError as exc:
+                return fail(str(exc), 400)
+            teacher.branch = branch
+            user.branch = branch
         for body_key, field in [("name", "name"), ("phone", "phone"), ("isActive", "is_active")]:
             if body_key in request.data and request.data[body_key] is not None:
                 setattr(user, field, request.data[body_key])
@@ -215,6 +257,8 @@ class AdminTeacherDetailView(APIView):
         teacher = self._get_teacher(request, pk)
         if not teacher:
             return fail("Teacher not found.", 404)
+        if not can_access_record_branch(request, teacher.branch_id or teacher.user.branch_id):
+            return fail("Access denied: Teacher belongs to another branch.", 403)
         teacher.user.delete()
         return ok(message="Teacher deleted.")
 
@@ -278,14 +322,15 @@ class AdminStudentListCreateView(APIView):
     def get_permissions(self):
         if self.request.method == "GET":
             return [is_role("schooladmin", "accountant", "receptionist", "teacher")()]
-        return [is_role("schooladmin")()]
+        return [is_role("schooladmin", "receptionist")()]
 
     def get(self, request):
         qs = (
             StudentProfile.objects.filter(school=request.school)
-            .select_related("user", "school", "class_teacher__user", "parent__user")
+            .select_related("user", "school", "branch", "class_teacher__user", "parent__user")
             .order_by("class_name", "roll_number")
         )
+        qs = filter_queryset_by_branch(qs, request, "branch_id")
         is_active = request.query_params.get("isActive")
         if is_active is not None:
             qs = qs.filter(user__is_active=(is_active.lower() == "true"))
@@ -368,6 +413,20 @@ class AdminStudentListCreateView(APIView):
             school=request.school, name=student_class, section=section.upper()
         ).first()
 
+        try:
+            if "branchId" in request.data:
+                branch = resolve_branch_for_write(request, request.data.get("branchId"), explicit_key_present=True)
+            elif is_user_branch_restricted(request):
+                branch = resolve_branch_for_write(request, None)
+            else:
+                branch = class_ref.branch if (class_ref and class_ref.branch_id) else None
+        except ValueError as exc:
+            return fail(str(exc), 400)
+
+        if class_ref and class_ref.branch_id and branch and str(class_ref.branch_id) != str(branch.id):
+            if is_user_branch_restricted(request):
+                return fail("Access denied: Selected class belongs to another branch.", 403)
+
         raw_password = generate_password()
         parent_profile = None
         parent_raw_pass = None
@@ -382,12 +441,14 @@ class AdminStudentListCreateView(APIView):
                 phone=request.data.get("phone") or "",
                 role="student",
                 school=request.school,
+                branch=branch,
                 is_verified=True,
             )
             student = StudentProfile.objects.create(
                 id=user.id,
                 user=user,
                 school=request.school,
+                branch=branch,
                 student_id=generate_student_id(request.school),
                 class_name=student_class,
                 section=section,
@@ -443,11 +504,11 @@ class AdminStudentDetailView(APIView):
     def get_permissions(self):
         if self.request.method == "GET":
             return [is_role("schooladmin", "accountant", "receptionist", "teacher")()]
-        return [is_role("schooladmin")()]
+        return [is_role("schooladmin", "receptionist")()]
 
     def _get_student(self, request, pk):
         return (
-            StudentProfile.objects.select_related("user", "school", "class_teacher__user", "parent__user", "category")
+            StudentProfile.objects.select_related("user", "school", "branch", "class_teacher__user", "parent__user", "category")
             .filter(user_id=pk, school=request.school)
             .first()
         )
@@ -456,14 +517,25 @@ class AdminStudentDetailView(APIView):
         student = self._get_student(request, pk)
         if not student:
             return fail("Student not found.", 404)
+        if not can_access_record_branch(request, student.branch_id or student.user.branch_id):
+            return fail("Access denied: Student belongs to another branch.", 403)
         return ok(data=serialize_student(student, populate_school=False, populate_relations=True))
 
     def put(self, request, pk):
         student = self._get_student(request, pk)
         if not student:
             return fail("Student not found.", 404)
+        if not can_access_record_branch(request, student.branch_id or student.user.branch_id):
+            return fail("Access denied: Student belongs to another branch.", 403)
 
         user = student.user
+        if "branchId" in request.data:
+            try:
+                branch = resolve_branch_for_write(request, request.data.get("branchId"), explicit_key_present=True)
+            except ValueError as exc:
+                return fail(str(exc), 400)
+            student.branch = branch
+            user.branch = branch
         for body_key, field in [
             ("name", "name"),
             ("phone", "phone"),
@@ -504,6 +576,8 @@ class AdminStudentDetailView(APIView):
         student = self._get_student(request, pk)
         if not student:
             return fail("Student not found.", 404)
+        if not can_access_record_branch(request, student.branch_id or student.user.branch_id):
+            return fail("Access denied: Student belongs to another branch.", 403)
         student.user.delete()
         return ok(message="Student deleted.")
 
@@ -531,13 +605,15 @@ class AdminClassListCreateView(APIView):
     def get(self, request):
         classes = (
             SchoolClass.objects.filter(school=request.school)
-            .select_related("class_teacher__user")
+            .select_related("class_teacher__user", "branch")
             .order_by("name", "section")
         )
+        classes = filter_queryset_by_branch(classes, request, "branch_id")
         # Aggregate active student counts per (class_name, section)
+        stu_qs = StudentProfile.objects.filter(school=request.school, user__is_active=True)
+        stu_qs = filter_queryset_by_branch(stu_qs, request, "branch_id")
         counts_qs = (
-            StudentProfile.objects.filter(school=request.school, user__is_active=True)
-            .values("class_name", "section")
+            stu_qs.values("class_name", "section")
             .annotate(total=Count("id"))
         )
         count_map = {(row["class_name"], (row["section"] or "").upper()): row["total"] for row in counts_qs}
@@ -555,10 +631,20 @@ class AdminClassListCreateView(APIView):
         if SchoolClass.objects.filter(school=request.school, name=name, section=section).exists():
             return fail("Class already exists.", 400)
 
+        try:
+            branch = resolve_branch_for_write(
+                request,
+                request.data.get("branchId"),
+                explicit_key_present=("branchId" in request.data),
+            )
+        except ValueError as exc:
+            return fail(str(exc), 400)
+
         ct_id = request.data.get("classTeacher") or None
         class_teacher = TeacherProfile.objects.filter(user_id=ct_id, school=request.school).first() if ct_id else None
         cls = SchoolClass.objects.create(
             school=request.school,
+            branch=branch,
             name=name,
             section=section,
             class_teacher=class_teacher,
@@ -572,9 +658,16 @@ class AdminClassDetailView(APIView):
     permission_classes = [is_role("schooladmin")]
 
     def put(self, request, pk):
-        cls = SchoolClass.objects.select_related("class_teacher__user").filter(id=pk, school=request.school).first()
+        cls = SchoolClass.objects.select_related("class_teacher__user", "branch").filter(id=pk, school=request.school).first()
         if not cls:
             return fail("Class not found.", 404)
+        if not can_access_record_branch(request, cls.branch_id):
+            return fail("Access denied: Class belongs to another branch.", 403)
+        if "branchId" in request.data:
+            try:
+                cls.branch = resolve_branch_for_write(request, request.data.get("branchId"), explicit_key_present=True)
+            except ValueError as exc:
+                return fail(str(exc), 400)
         for body_key, field in [("name", "name"), ("section", "section"), ("room", "room"), ("subjects", "subjects")]:
             if body_key in request.data and request.data[body_key] is not None:
                 setattr(cls, field, request.data[body_key])
@@ -584,12 +677,14 @@ class AdminClassDetailView(APIView):
                 TeacherProfile.objects.filter(user_id=ct_id, school=request.school).first() if ct_id else None
             )
         cls.save()
-        cls = SchoolClass.objects.select_related("class_teacher__user").get(pk=cls.pk)
+        cls = SchoolClass.objects.select_related("class_teacher__user", "branch").get(pk=cls.pk)
         return ok(data=serialize_class(cls), message="Class updated.")
 
     def delete(self, request, pk):
         cls = SchoolClass.objects.filter(id=pk, school=request.school).first()
         if not cls:
             return fail("Class not found.", 404)
+        if not can_access_record_branch(request, cls.branch_id):
+            return fail("Access denied: Class belongs to another branch.", 403)
         cls.delete()
         return ok(message="Class deleted.")

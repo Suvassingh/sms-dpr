@@ -3,7 +3,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
-from apps.accounts.models import School, StudentProfile, User
+from apps.accounts.models import School, SchoolSettings, StudentProfile, User
 from apps.accounts.serializers import (
     serialize_admin,
     serialize_any_user,
@@ -30,17 +30,38 @@ def school_signup(request):
     if User.objects.filter(email=email, role="schooladmin").exists():
         return fail("Email already registered.", 400)
 
+    from apps.platform.models import SchoolTemplate
+    from apps.platform.services import provision_school_from_template, validate_and_normalize_domains
+
+    sub_raw = request.data.get("subdomain")
+    clean_sub = None
+    if sub_raw is not None and str(sub_raw).strip():
+        clean_sub, _, dom_err = validate_and_normalize_domains(None, subdomain_raw=sub_raw, check_sub=True)
+        if dom_err:
+            return fail(dom_err, 400)
+
+    tpl = None
+    tpl_id = request.data.get("templateId")
+    if tpl_id:
+        tpl = SchoolTemplate.objects.filter(id=tpl_id, is_active=True).first()
+        if not tpl:
+            return fail("Selected school template not found.", 400)
+
     otp = generate_otp()
     with transaction.atomic():
         school = School.objects.create(
             school_name=school_name,
             school_code=generate_school_code(),
+            school_email=email,
             school_address=request.data.get("schoolAddress") or "",
             school_phone=request.data.get("schoolPhone") or "",
+            subdomain=clean_sub,
+            status="pending_review",
             is_verified=False,
             otp=otp,
             otp_expire=timezone.now() + timedelta(minutes=5),
         )
+        SchoolSettings.objects.get_or_create(school=school)
         User.objects.create_user(
             id=school.id,
             email=email,
@@ -51,12 +72,16 @@ def school_signup(request):
             school=school,
             is_verified=False,
         )
+        if tpl:
+            provision_school_from_template(school, tpl)
 
     send_otp_mail(email, otp)
     return ok(
         message="OTP sent to email. Verify to complete signup.",
         status_code=201,
         email=email,
+        subdomain=clean_sub,
+        templateApplied=tpl.name if tpl else None,
     )
 
 
@@ -81,6 +106,14 @@ def verify_signup_otp(request):
     school.save(update_fields=["is_verified", "otp", "otp_expire"])
     user.is_verified = True
     user.save(update_fields=["is_verified"])
+
+    if school.status == "pending_review":
+        return ok(
+            message="Email verified! Your school registration request has been submitted for Platform Admin approval.",
+            pendingApproval=True,
+            schoolStatus=school.status,
+            email=user.email,
+        )
 
     token = generate_token(user)
     return ok(
@@ -171,6 +204,8 @@ def admin_login(request):
         return fail("Email not verified.", 401)
     if not user.is_active:
         return fail("Account deactivated.", 403)
+    if user.school and user.school.status == "pending_review":
+        return fail("Your school registration is pending approval by Platform Admin.", 403)
     if user.school and user.school.status in ("suspended", "deactivated"):
         return fail("School subscription suspended or deactivated.", 403)
 
@@ -195,6 +230,8 @@ def teacher_login(request):
         return fail("Incorrect password.", 401)
     if not user.is_active:
         return fail("Account deactivated.", 403)
+    if user.school and user.school.status == "pending_review":
+        return fail("Your school registration is pending approval by Platform Admin.", 403)
     if user.school and user.school.status in ("suspended", "deactivated"):
         return fail("School subscription suspended or deactivated.", 403)
 
@@ -226,6 +263,8 @@ def student_login(request):
         return fail("Incorrect password.", 401)
     if not user.is_active:
         return fail("Account deactivated.", 403)
+    if user.school and user.school.status == "pending_review":
+        return fail("Your school registration is pending approval by Platform Admin.", 403)
     if user.school and user.school.status in ("suspended", "deactivated"):
         return fail("School subscription suspended or deactivated.", 403)
 
@@ -254,6 +293,8 @@ def parent_login(request):
         return fail("Incorrect password.", 401)
     if not user.is_active:
         return fail("Account deactivated.", 403)
+    if user.school and user.school.status == "pending_review":
+        return fail("Your school registration is pending approval by Platform Admin.", 403)
     if user.school and user.school.status in ("suspended", "deactivated"):
         return fail("School subscription suspended or deactivated.", 403)
 
@@ -355,6 +396,10 @@ def _staff_role_login(request, role_name: str):
         return fail("Invalid email or password.", 401)
     if not user.is_active:
         return fail("Account is deactivated.", 403)
+    if user.school and user.school.status == "pending_review":
+        return fail("Your school registration is pending approval by Platform Admin.", 403)
+    if user.school and user.school.status in ("suspended", "deactivated"):
+        return fail("School subscription suspended or deactivated.", 403)
     token = generate_token(user)
     return ok(token=token, user=serialize_any_user(user))
 

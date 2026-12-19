@@ -19,11 +19,14 @@ const Notices = () => {
   const canPost = user?.role !== "parent" && (user?.role !== "teacher" || hasPermission("canPostNotice"));
 
   const [notices, setNotices] = useState<Notice[]>([]);
+  const [platformAnns, setPlatformAnns] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [showBroadcast, setShowBroadcast] = useState(false);
   const [editNotice, setEditNotice] = useState<Notice | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [sendEmailOnPost, setSendEmailOnPost] = useState(false);
+  const [sendSmsOnPost, setSendSmsOnPost] = useState(false);
 
   const normalizeNotice = (n: any): Notice => ({
     id: n._id || n.id,
@@ -36,10 +39,14 @@ const Notices = () => {
 
   const fetchNotices = () => {
     setLoading(true);
-    api.get("/notices")
-      .then((res) => {
+    Promise.all([
+      api.get("/notices"),
+      api.get("/platform-announcements").catch(() => ({ data: { data: [] } })),
+    ])
+      .then(([res, paRes]) => {
         const raw = res.data?.notices || res.data?.data || (Array.isArray(res.data) ? res.data : []);
         setNotices(raw.map(normalizeNotice));
+        setPlatformAnns(paRes?.data?.data || []);
       })
       .catch(() => toast.error("Failed to load notices."))
       .finally(() => setLoading(false));
@@ -49,12 +56,16 @@ const Notices = () => {
 
   const handleSave = async (data: Partial<Notice>) => {
     // Map frontend Notice shape → backend Notice model fields
-    const payload = {
+    const payload: any = {
       title:    data.title,
       content:  data.description,                      // modal field "description" → model field "content"
       isUrgent: data.priority === "high",              // priority "high" → isUrgent true
       category: data.priority === "high" ? "urgent" : "general",
     };
+    if (!editNotice) {
+      payload.sendEmail = sendEmailOnPost;
+      payload.sendSms = sendSmsOnPost;
+    }
     try {
       if (editNotice) {
         await api.put(`/notices/${editNotice.id}`, payload);
@@ -118,7 +129,43 @@ const Notices = () => {
           )}
         </div>
 
+        {canPost && (
+          <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={sendEmailOnPost} onChange={(e) => setSendEmailOnPost(e.target.checked)} />
+              Also dispatch Email when creating a Notice
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={sendSmsOnPost} onChange={(e) => setSendSmsOnPost(e.target.checked)} />
+              Also dispatch SMS when creating a Notice
+            </label>
+          </div>
+        )}
+
         {canPost && showBroadcast && <BroadcastAlertCard />}
+
+        {platformAnns.length > 0 && (
+          <Card className="border-primary/30 bg-primary/5">
+            <CardContent className="p-4 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary">
+                <Megaphone className="h-3.5 w-3.5" /> Official Platform Announcements
+              </div>
+              <div className="space-y-2">
+                {platformAnns.map((pa) => (
+                  <div key={pa._id} className="p-3 rounded-lg border bg-background text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">{pa.title}</span>
+                      <span className="text-[11px] text-muted-foreground">
+                        {pa.createdAt ? new Date(pa.createdAt).toLocaleDateString() : ""}
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1">{pa.content || pa.message}</p>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         <div className="space-y-3">
           {loading ? (

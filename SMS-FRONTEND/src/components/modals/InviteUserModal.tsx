@@ -27,6 +27,8 @@ interface InviteItem {
   name: string;
   email: string;
   role: string;
+  branchId?: string | null;
+  branchName?: string;
   token: string;
   inviteUrl?: string;
   status?: string;
@@ -51,6 +53,8 @@ export function InviteUserModal({
   const [latestLink, setLatestLink] = useState("");
   const [copied, setCopied] = useState(false);
   const [invitations, setInvitations] = useState<InviteItem[]>([]);
+  const [branches, setBranches] = useState<{ _id: string; name: string }[]>([]);
+  const [branchId, setBranchId] = useState("all");
 
   const loadInvitations = () => {
     api
@@ -63,7 +67,9 @@ export function InviteUserModal({
     if (open) {
       setRole(defaultRole);
       setLatestLink("");
+      setBranchId("all");
       loadInvitations();
+      api.get("/admin/branches").then((r) => setBranches(r.data?.data || [])).catch(() => {});
     }
   }, [open, defaultRole]);
 
@@ -79,6 +85,7 @@ export function InviteUserModal({
         name: name.trim(),
         email: email.trim(),
         role,
+        branchId: branchId !== "all" ? branchId : null,
       });
       const data = res.data?.data || {};
       const link = `${window.location.origin}/accept-invite?token=${data.token}`;
@@ -162,6 +169,21 @@ export function InviteUserModal({
             />
           </div>
 
+          {branches.length > 0 && (
+            <div className="space-y-1">
+              <Label>Assign Branch (Optional)</Label>
+              <Select value={branchId} onValueChange={setBranchId}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Branches (Unrestricted)</SelectItem>
+                  {branches.map((b) => (
+                    <SelectItem key={b._id} value={b._id}>{b.name} Only</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
           {latestLink && (
             <div className="rounded-md border bg-muted/40 p-2.5 space-y-1.5">
               <div className="text-xs font-medium text-foreground">
@@ -216,6 +238,11 @@ export function InviteUserModal({
                         <Badge variant="outline" className="text-[10px] capitalize">
                           {inv.role}
                         </Badge>
+                        {inv.branchName && (
+                          <Badge variant="outline" className="text-[10px]">
+                            {inv.branchName}
+                          </Badge>
+                        )}
                         <Badge
                           variant={inv.status === "accepted" ? "secondary" : "default"}
                           className="text-[10px] capitalize"

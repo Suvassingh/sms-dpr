@@ -21,13 +21,15 @@ export default function Classes() {
   const [editClass, setEditClass] = useState<ClassData | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
-  const normalizeClass = (c: any): ClassData => ({
+  const normalizeClass = (c: any): ClassData & { branchId?: string | null; branchName?: string } => ({
     id: c._id || c.id,
     name: c.name || c.className || `Class ${c.grade || ""}`,
     section: c.section || c.sectionName || "",
     classTeacher: c.classTeacher?.name || c.classTeacher || c.teacher?.name || "",
     studentCount: c.studentCount ?? c.students?.length ?? 0,
     room: c.room || c.roomNumber || "",
+    branchId: c.branchId || null,
+    branchName: c.branchName || "",
   });
 
   const fetchClasses = () => {
@@ -42,17 +44,22 @@ export default function Classes() {
   };
 
   useEffect(() => {
-    fetchClasses();
-    api.get("/admin/teachers")
-      .then((res) => {
-        const raw = res.data?.data || [];
-        setTeachers(raw.map((t: any) => ({
-          _id: t._id,
-          name: t.name,
-          assignedClass: t.assignedClass || null,
-        })));
-      })
-      .catch(() => {});
+    const loadAll = () => {
+      fetchClasses();
+      api.get("/admin/teachers")
+        .then((res) => {
+          const raw = res.data?.data || [];
+          setTeachers(raw.map((t: any) => ({
+            _id: t._id,
+            name: t.name,
+            assignedClass: t.assignedClass || null,
+          })));
+        })
+        .catch(() => {});
+    };
+    loadAll();
+    window.addEventListener("sms:branch-changed", loadAll);
+    return () => window.removeEventListener("sms:branch-changed", loadAll);
   }, []);
 
   const getAssignedTeacher = (classId: string) =>
@@ -143,6 +150,11 @@ export default function Classes() {
                         <GraduationCap className="h-3 w-3" />
                         {getAssignedTeacher(c.id)?.name || "No teacher assigned"}
                       </p>
+                      {(c as any).branchName && (
+                        <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-muted text-[10px] font-medium">
+                          {(c as any).branchName}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex gap-1">

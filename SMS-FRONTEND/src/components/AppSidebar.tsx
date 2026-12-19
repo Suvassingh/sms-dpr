@@ -116,6 +116,12 @@ export function AppSidebar() {
   const { user, logout } = useAuth();
 
   const [effectiveModules, setEffectiveModules] = useState<Record<string, boolean> | null>(null);
+  const [schoolBrand, setSchoolBrand] = useState<{ schoolName: string; logo: string; primaryColor: string }>({
+    schoolName: "",
+    logo: "",
+    primaryColor: "",
+  });
+  const [logoFailed, setLogoFailed] = useState(false);
 
   useEffect(() => {
     if (!user || (user.role as string) === "platformadmin") return;
@@ -123,12 +129,19 @@ export function AppSidebar() {
       api
         .get("/school/config")
         .then((res) => {
-          const eff = res.data?.data?.effectiveModules;
+          const d = res.data?.data || {};
+          setSchoolBrand({
+            schoolName: d.schoolName || "",
+            logo: d.logo || "",
+            primaryColor: d.primaryColor || "",
+          });
+          setLogoFailed(false);
+          const eff = d.effectiveModules;
           if (eff && typeof eff === "object") {
             setEffectiveModules(eff);
           } else {
-            const mods = res.data?.data?.includedModules;
-            const enabled = res.data?.data?.settings?.enabledModules || {};
+            const mods = d.includedModules;
+            const enabled = d.settings?.enabledModules || {};
             const map: Record<string, boolean> = { ...enabled };
             if (Array.isArray(mods) && mods.length > 0) {
               Object.keys(map).forEach((k) => {
@@ -181,12 +194,26 @@ export function AppSidebar() {
   return (
     <Sidebar collapsible="icon" className="border-r border-border" style={{ boxShadow: "4px 0 20px rgba(255,107,43,0.06)" }}>
       <div className="flex h-16 items-center gap-3 px-4 border-b border-border">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl btn-gradient">
-          <GraduationCap className="h-5 w-5 text-white" />
-        </div>
+        {schoolBrand.logo && !logoFailed ? (
+          <img
+            src={schoolBrand.logo}
+            alt={schoolBrand.schoolName || "School Logo"}
+            className="h-9 w-9 shrink-0 rounded-xl object-cover border border-border bg-white"
+            onError={() => setLogoFailed(true)}
+          />
+        ) : (
+          <div
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl btn-gradient"
+            style={schoolBrand.primaryColor ? { background: schoolBrand.primaryColor } : undefined}
+          >
+            <GraduationCap className="h-5 w-5 text-white" />
+          </div>
+        )}
         {!collapsed && (
-          <div className="flex flex-col">
-            <span className="text-sm font-bold text-gradient tracking-tight font-heading">SajiloPathshala</span>
+          <div className="flex flex-col min-w-0">
+            <span className="text-sm font-bold text-gradient tracking-tight font-heading truncate">
+              {schoolBrand.schoolName || "SajiloPathshala"}
+            </span>
             <span className="text-[11px] text-muted-foreground">{roleLabels[user?.role || "school_admin"]}</span>
           </div>
         )}

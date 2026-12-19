@@ -36,7 +36,7 @@ class HasTeacherPerm(BasePermission):
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
             return False
-        if user.role == "schooladmin":
+        if user.role == "schooladmin" or (user.role == "librarian" and self.perm_key == "canManageLibrary"):
             return True
         if user.role == "teacher":
             from apps.accounts.models import PERMISSION_KEY_TO_FIELD
@@ -69,11 +69,12 @@ class RequiresModule(BasePermission):
         school = getattr(request, "school", None)
         if not school:
             return True
-        settings_obj = getattr(school, "settings", None)
-        if settings_obj and isinstance(settings_obj.enabled_modules, dict):
-            if not settings_obj.enabled_modules.get(self.module_key, True):
-                self.message = f"Module '{self.module_key}' is disabled for this school."
-                return False
+        from core.limits import check_module_access
+
+        allowed, msg = check_module_access(school, self.module_key)
+        if not allowed:
+            self.message = msg or f"Module '{self.module_key}' is disabled for this school."
+            return False
         return True
 
 

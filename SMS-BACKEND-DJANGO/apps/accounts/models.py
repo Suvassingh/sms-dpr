@@ -128,6 +128,13 @@ class User(AbstractBaseUser, PermissionsMixin, BaseModel):
         null=True,
         blank=True,
     )
+    branch = models.ForeignKey(
+        "platform.Branch",
+        on_delete=models.SET_NULL,
+        related_name="users",
+        null=True,
+        blank=True,
+    )
     is_active = models.BooleanField(default=True)
     is_verified = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
@@ -171,6 +178,13 @@ class SchoolCounter(BaseModel):
 
 
 class SchoolClass(SchoolScopedModel):
+    branch = models.ForeignKey(
+        "platform.Branch",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="classes",
+    )
     name = models.CharField(max_length=100)
     section = models.CharField(max_length=20)
     class_teacher = models.ForeignKey(
@@ -202,6 +216,13 @@ class SchoolClass(SchoolScopedModel):
 
 class TeacherProfile(SchoolScopedModel):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="teacher_profile")
+    branch = models.ForeignKey(
+        "platform.Branch",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="teachers",
+    )
     teacher_id = models.CharField(max_length=40, unique=True)
     subjects = models.JSONField(default=list, blank=True)
     classes = models.JSONField(default=list, blank=True)
@@ -287,6 +308,13 @@ class StudentProfile(SchoolScopedModel):
         ("withdrawn", "withdrawn"),
     ]
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="student_profile")
+    branch = models.ForeignKey(
+        "platform.Branch",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="students",
+    )
     student_id = models.CharField(max_length=40, unique=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="active")
     category = models.ForeignKey(
@@ -417,6 +445,13 @@ class UserInvitation(SchoolScopedModel):
     email = models.EmailField()
     name = models.CharField(max_length=255)
     role = models.CharField(max_length=30, default="teacher")
+    branch = models.ForeignKey(
+        "platform.Branch",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="invitations",
+    )
     token = models.CharField(max_length=100, unique=True)
     expires_at = models.DateTimeField()
     accepted_at = models.DateTimeField(null=True, blank=True)

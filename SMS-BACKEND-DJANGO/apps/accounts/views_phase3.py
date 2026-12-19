@@ -24,6 +24,7 @@ from apps.accounts.models import (
 )
 from apps.accounts.serializers import serialize_any_user, serialize_parent
 from core.audit import log_audit
+from core.branch_access import resolve_branch_for_write
 from core.limits import check_staff_limit, check_storage_limit, check_student_limit
 from core.mail import send_credentials_mail, send_invitation_mail
 from core.permissions import is_role
@@ -61,11 +62,32 @@ class CustomRoleListCreateView(APIView):
         return ok(data={"_id": str(r.id), "name": r.name, "permissions": r.permissions}, message="Role created.", status_code=201)
 
 
-@api_view(["DELETE"])
-@permission_classes([is_role("schooladmin")])
-def delete_custom_role(request, pk):
-    CustomRole.objects.filter(id=pk, school=request.school).delete()
-    return ok(message="Role deleted.")
+class CustomRoleDetailView(APIView):
+    permission_classes = [is_role("schooladmin")]
+
+    def put(self, request, pk):
+        role = CustomRole.objects.filter(id=pk, school=request.school).first()
+        if not role:
+            return fail("Role not found.", 404)
+        name = (request.data.get("name") or "").strip()
+        if name:
+            if CustomRole.objects.filter(school=request.school, name=name).exclude(id=role.id).exists():
+                return fail("Role already exists.", 400)
+            role.name = name
+        if "permissions" in request.data and isinstance(request.data["permissions"], list):
+            role.permissions = request.data["permissions"]
+        role.save()
+        log_audit(request, "role.updated", "CustomRole", str(role.id), {"name": role.name})
+        return ok(data={"_id": str(role.id), "id": str(role.id), "name": role.name, "permissions": role.permissions}, message="Role updated.")
+
+    def delete(self, request, pk):
+        role = CustomRole.objects.filter(id=pk, school=request.school).first()
+        if not role:
+            return fail("Role not found.", 404)
+        name = role.name
+        role.delete()
+        log_audit(request, "role.deleted", "CustomRole", str(pk), {"name": name})
+        return ok(message="Role deleted.")
 
 
 # ── USER INVITATIONS ─────────────────────────────────────────────────────
@@ -94,6 +116,8 @@ def _serialize_invitation(inv: UserInvitation, client_url: str = "") -> dict:
         "name": inv.name,
         "email": inv.email,
         "role": inv.role,
+        "branchId": str(inv.branch_id) if inv.branch_id else None,
+        "branchName": inv.branch.name if (inv.branch_id and inv.branch) else "",
         "token": inv.token,
         "inviteUrl": f"{base}/accept-invite?token={inv.token}",
         "expiresAt": inv.expires_at.isoformat() if inv.expires_at else None,
@@ -108,7 +132,7 @@ def _serialize_invitation(inv: UserInvitation, client_url: str = "") -> dict:
 def create_invitation(request):
     origin = _resolve_client_base_url(request)
     if request.method == "GET":
-        invs = UserInvitation.objects.filter(school=request.school).order_by("-created_at")[:100]
+        invs = UserInvitation.objects.filter(school=request.school).select_related("branch").order_by("-created_at")[:100]
         return ok(data=[_serialize_invitation(i, origin) for i in invs])
 
     email = (request.data.get("email") or "").strip().lower()
@@ -131,12 +155,22 @@ def create_invitation(request):
     if User.objects.filter(email=email, role=role, school=request.school).exists():
         return fail(f"A {role} with this email already exists.", 400)
 
+    try:
+        branch = resolve_branch_for_write(
+            request,
+            request.data.get("branchId"),
+            explicit_key_present=("branchId" in request.data),
+        )
+    except ValueError as exc:
+        return fail(str(exc), 400)
+
     token = uuid.uuid4().hex
     inv = UserInvitation.objects.create(
         school=request.school,
         email=email,
         name=name,
         role=role,
+        branch=branch,
         token=token,
         expires_at=timezone.now() + timedelta(days=7),
     )
@@ -190,13 +224,14 @@ def accept_invitation(request):
             name=inv.name,
             role=inv.role,
             school=inv.school,
+            branch=inv.branch,
             is_verified=True,
         )
         if inv.role == "teacher":
-            tp = TeacherProfile.objects.create(id=u.id, user=u, school=inv.school, teacher_id=generate_teacher_id(inv.school))
+            tp = TeacherProfile.objects.create(id=u.id, user=u, school=inv.school, branch=inv.branch, teacher_id=generate_teacher_id(inv.school))
             TeacherPermission.objects.create(teacher=tp, school=inv.school)
         elif inv.role == "student":
-            StudentProfile.objects.create(id=u.id, user=u, school=inv.school, student_id=generate_student_id(inv.school))
+            StudentProfile.objects.create(id=u.id, user=u, school=inv.school, branch=inv.branch, student_id=generate_student_id(inv.school))
         elif inv.role == "parent":
             ParentProfile.objects.get_or_create(id=u.id, user=u, school=inv.school)
         inv.accepted_at = timezone.now()
@@ -280,6 +315,7 @@ def bulk_import_users(request):
         cls_name = (row.get("class") or row.get("Class") or "10").strip() or "10"
         sec = (row.get("section") or row.get("Section") or "A").strip().upper() or "A"
         roll_no = (row.get("rollNumber") or row.get("roll_number") or row.get("RollNumber") or "").strip()
+        branch_raw = (row.get("branch") or row.get("Branch") or "").strip()
 
         normalized = {
             "name": name,
@@ -288,6 +324,7 @@ def bulk_import_users(request):
             "class": cls_name,
             "section": sec,
             "rollNumber": roll_no,
+            "branch": branch_raw,
         }
 
         row_err = None
@@ -351,11 +388,34 @@ def bulk_import_users(request):
             message=f"Validated {len(rows)} row(s): {len(valid_rows)} valid, {len(errors)} error(s).",
         )
 
+    from apps.platform.models_enterprise import Branch
+
+    default_branch = None
+    try:
+        default_branch = resolve_branch_for_write(
+            request,
+            request.data.get("branchId"),
+            explicit_key_present=("branchId" in request.data),
+        )
+    except ValueError as exc:
+        return fail(str(exc), 400)
+
+    branch_lookup = {}
+    if default_branch is None:
+        for b in Branch.objects.filter(school=request.school):
+            if b.name:
+                branch_lookup[b.name.strip().lower()] = b
+            if b.code:
+                branch_lookup[b.code.strip().lower()] = b
+
     created_count = 0
     with transaction.atomic():
         for _idx, item in valid_rows:
             raw_pass = generate_password()
             email_val = item["email"] or None
+            row_branch = default_branch
+            if row_branch is None and item.get("branch"):
+                row_branch = branch_lookup.get(item["branch"].strip().lower())
             if role == "teacher":
                 u = User.objects.create_user(
                     email=email_val,
@@ -364,10 +424,11 @@ def bulk_import_users(request):
                     phone=item["phone"],
                     role="teacher",
                     school=request.school,
+                    branch=row_branch,
                     is_verified=True,
                 )
                 tp = TeacherProfile.objects.create(
-                    id=u.id, user=u, school=request.school, teacher_id=generate_teacher_id(request.school)
+                    id=u.id, user=u, school=request.school, branch=row_branch, teacher_id=generate_teacher_id(request.school)
                 )
                 TeacherPermission.objects.create(teacher=tp, school=request.school)
                 if email_val:
@@ -377,6 +438,7 @@ def bulk_import_users(request):
                 cls_ref = SchoolClass.objects.filter(
                     school=request.school, name=item["class"], section=item["section"]
                 ).first()
+                eff_branch = row_branch or (cls_ref.branch if (cls_ref and cls_ref.branch_id) else None)
                 u = User.objects.create_user(
                     email=email_val,
                     password=raw_pass,
@@ -384,12 +446,14 @@ def bulk_import_users(request):
                     phone=item["phone"],
                     role="student",
                     school=request.school,
+                    branch=eff_branch,
                     is_verified=True,
                 )
                 sp = StudentProfile.objects.create(
                     id=u.id,
                     user=u,
                     school=request.school,
+                    branch=eff_branch,
                     student_id=generate_student_id(request.school),
                     class_name=item["class"],
                     section=item["section"],

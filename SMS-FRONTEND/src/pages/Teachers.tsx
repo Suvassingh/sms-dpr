@@ -17,6 +17,8 @@ import api from "@/lib/api";
 interface ClassOption { _id: string; name: string; section: string; }
 interface RawTeacher extends Teacher {
   assignedClasses?: ClassOption[];
+  branchId?: string | null;
+  branchName?: string;
 }
 
 const Teachers = () => {
@@ -41,6 +43,8 @@ const Teachers = () => {
     experience: t.experience || "",
     joinDate: t.joinDate || t.createdAt || "",
     assignedClasses: Array.isArray(t.assignedClasses) ? t.assignedClasses : [],
+    branchId: t.branchId || null,
+    branchName: t.branchName || "",
   });
 
   const fetchTeachers = () => {
@@ -54,7 +58,11 @@ const Teachers = () => {
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { fetchTeachers(); }, []);
+  useEffect(() => {
+    fetchTeachers();
+    window.addEventListener("sms:branch-changed", fetchTeachers);
+    return () => window.removeEventListener("sms:branch-changed", fetchTeachers);
+  }, []);
 
   const filtered = teachers.filter((t) =>
     t.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -144,7 +152,12 @@ const Teachers = () => {
                     </Avatar>
                     <div>
                       <p className="text-sm font-semibold text-foreground">{teacher.name}</p>
-                      <Badge variant="secondary" className="mt-1">{teacher.subject}</Badge>
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        <Badge variant="secondary">{teacher.subject}</Badge>
+                        {teacher.branchName && (
+                          <Badge variant="outline" className="text-[10px]">{teacher.branchName}</Badge>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <div className="flex gap-1">

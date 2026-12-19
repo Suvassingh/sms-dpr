@@ -31,6 +31,7 @@ export function HomeworkModal({ open, onOpenChange, onSaved }: HomeworkModalProp
   const [selectedSubject,setSelectedSubject]= useState("");
   const [loadingClasses, setLoadingClasses] = useState(false);
   const [loadingSubjects,setLoadingSubjects]= useState(false);
+  const [refPdf,         setRefPdf]         = useState<File | null>(null);
   const [submitting,     setSubmitting]     = useState(false);
 
   // ── Step 1: load classes when modal opens ─────────────────────────────────
@@ -42,6 +43,7 @@ export function HomeworkModal({ open, onOpenChange, onSaved }: HomeworkModalProp
     setSelectedClassId("");
     setSubjects([]);
     setSelectedSubject("");
+    setRefPdf(null);
 
     setLoadingClasses(true);
     const endpoint = isAdmin ? "/admin/classes" : "/teachers/me";
@@ -70,6 +72,7 @@ export function HomeworkModal({ open, onOpenChange, onSaved }: HomeworkModalProp
 
     setSubjects([]);
     setSelectedSubject("");
+    setRefPdf(null);
     setLoadingSubjects(true);
 
     api.get(`/subjects/class/${selectedClassId}`)
@@ -98,15 +101,33 @@ export function HomeworkModal({ open, onOpenChange, onSaved }: HomeworkModalProp
 
     setSubmitting(true);
     try {
-      await api.post("/homework", {
-        title:       form.title.trim(),
-        description: form.description.trim(),
-        subject:     selectedSubject.trim(),
-        class:       selectedClass.name,
-        section:     selectedClass.section,
-        dueDate:     form.dueDate,
-        maxMarks:    form.maxMarks ? Number(form.maxMarks) : null,
-      });
+      if (refPdf) {
+        if (!refPdf.name.toLowerCase().endsWith(".pdf")) {
+          toast.error("Reference attachment must be a .pdf file.");
+          setSubmitting(false);
+          return;
+        }
+        const fd = new FormData();
+        fd.append("title", form.title.trim());
+        fd.append("description", form.description.trim());
+        fd.append("subject", selectedSubject.trim());
+        fd.append("class", selectedClass.name);
+        fd.append("section", selectedClass.section);
+        fd.append("dueDate", form.dueDate);
+        if (form.maxMarks) fd.append("maxMarks", form.maxMarks);
+        fd.append("file", refPdf);
+        await api.post("/homework", fd, { headers: { "Content-Type": "multipart/form-data" } });
+      } else {
+        await api.post("/homework", {
+          title:       form.title.trim(),
+          description: form.description.trim(),
+          subject:     selectedSubject.trim(),
+          class:       selectedClass.name,
+          section:     selectedClass.section,
+          dueDate:     form.dueDate,
+          maxMarks:    form.maxMarks ? Number(form.maxMarks) : null,
+        });
+      }
       toast.success("Homework assigned successfully.");
       onSaved();
       onOpenChange(false);
@@ -250,6 +271,26 @@ export function HomeworkModal({ open, onOpenChange, onSaved }: HomeworkModalProp
                     max={1000}
                   />
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-foreground">
+                  Reference Worksheet PDF <span className="text-xs text-muted-foreground">(Optional, .pdf only)</span>
+                </label>
+                <Input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    if (f && !f.name.toLowerCase().endsWith(".pdf")) {
+                      toast.error("Only PDF files (.pdf) are allowed.");
+                      e.target.value = "";
+                      setRefPdf(null);
+                      return;
+                    }
+                    setRefPdf(f);
+                  }}
+                />
               </div>
             </>
           )}

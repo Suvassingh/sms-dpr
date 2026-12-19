@@ -14,8 +14,8 @@ interface SubjectOption { _id: string; name: string; code?: string; }
 interface TeacherModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  teacher?: (Teacher & { assignedClasses?: ClassOption[] }) | null;
-  onSave: (teacher: Partial<Teacher> & { classIds?: string[] }) => void;
+  teacher?: (Teacher & { assignedClasses?: ClassOption[]; branchId?: string | null }) | null;
+  onSave: (teacher: Partial<Teacher> & { classIds?: string[]; branchId?: string | null }) => void;
 }
 
 export function TeacherModal({ open, onOpenChange, teacher, onSave }: TeacherModalProps) {
@@ -29,9 +29,11 @@ export function TeacherModal({ open, onOpenChange, teacher, onSave }: TeacherMod
     phone:         teacher?.phone || "",
     qualification: teacher?.qualification || "",
     experience:    teacher?.experience || "",
+    branchId:      teacher?.branchId || localStorage.getItem("sms_active_branch") || "all",
   });
 
   const [classes,        setClasses]        = useState<ClassOption[]>([]);
+  const [branches,       setBranches]       = useState<{ _id: string; name: string }[]>([]);
   const [subjects,       setSubjects]       = useState<SubjectOption[]>([]);
   const [subjectsLoading, setSubjectsLoading] = useState(false);
   const [selectedIds,    setSelectedIds]    = useState<string[]>(
@@ -47,13 +49,16 @@ export function TeacherModal({ open, onOpenChange, teacher, onSave }: TeacherMod
       phone:         teacher?.phone || "",
       qualification: teacher?.qualification || "",
       experience:    teacher?.experience || "",
+      branchId:      teacher?.branchId || localStorage.getItem("sms_active_branch") || "all",
     });
     setSelectedIds(teacher?.assignedClasses?.map((c) => c._id) || []);
   }, [teacher]);
 
-  // Fetch classes and subjects when modal opens
+  // Fetch classes, branches and subjects when modal opens
   useEffect(() => {
     if (!open) return;
+
+    api.get("/admin/branches").then((r) => setBranches(r.data?.data || [])).catch(() => {});
 
     api.get("/admin/classes")
       .then((res) => {
@@ -86,6 +91,7 @@ export function TeacherModal({ open, onOpenChange, teacher, onSave }: TeacherMod
     }
     onSave({
       ...form,
+      branchId: form.branchId && form.branchId !== "all" ? form.branchId : null,
       id: teacher?.id || `t${Date.now()}`,
       classIds: selectedIds,
       classes: teacher?.classes || [],
@@ -196,6 +202,21 @@ export function TeacherModal({ open, onOpenChange, teacher, onSave }: TeacherMod
               <p className="text-xs text-muted-foreground">{selectedIds.length} class{selectedIds.length > 1 ? "es" : ""} selected</p>
             )}
           </div>
+
+          {branches.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium text-foreground">Campus Branch</label>
+              <Select value={form.branchId} onValueChange={(v) => update("branchId", v)}>
+                <SelectTrigger><SelectValue placeholder="All / Unassigned" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Unassigned / All Branches</SelectItem>
+                  {branches.map((b) => (
+                    <SelectItem key={b._id} value={b._id}>{b.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>

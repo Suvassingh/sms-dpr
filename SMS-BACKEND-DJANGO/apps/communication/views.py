@@ -109,6 +109,27 @@ class NoticeListCreateView(APIView):
             is_pinned=bool(request.data.get("isPinned", False)),
             expiry_date=_parse_dt(request.data["expiryDate"]) if request.data.get("expiryDate") else None,
         )
+        send_email = bool(request.data.get("sendEmail"))
+        send_sms = bool(request.data.get("sendSms"))
+        if send_email or send_sms:
+            from apps.accounts.models import User
+            from apps.communication.views_notifications import _send_email_via_provider, _send_sms_via_provider
+
+            roles = notice.target_roles or ["all"]
+            u_qs = User.objects.filter(school=request.school, is_active=True)
+            if "all" not in roles:
+                u_qs = u_qs.filter(role__in=roles)
+            if notice.target_class:
+                u_qs = u_qs.filter(
+                    Q(student_profile__class_name=notice.target_class)
+                    | Q(parent_profile__students__class_name=notice.target_class)
+                ).distinct()
+            for u in u_qs[:300]:
+                if send_email and u.email:
+                    _send_email_via_provider(request.school, u.email, notice.title, notice.content, explicit=True, actor=request.user)
+                if send_sms and u.phone:
+                    _send_sms_via_provider(request.school, u.phone, f"{notice.title}: {notice.content}", explicit=True, actor=request.user)
+
         return ok(data=_serialize_notice(notice), message="Notice posted.", status_code=201)
 
 

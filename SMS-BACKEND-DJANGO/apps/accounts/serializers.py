@@ -10,6 +10,15 @@ from apps.accounts.models import (
 )
 
 
+def _branch_fields(obj) -> dict:
+    bid = getattr(obj, "branch_id", None)
+    b = getattr(obj, "branch", None) if bid else None
+    return {
+        "branchId": str(bid) if bid else None,
+        "branchName": b.name if b else "",
+    }
+
+
 def serialize_school_summary(school: School):
     if not school:
         return None
@@ -38,7 +47,11 @@ def serialize_admin(user: User) -> dict:
         "schoolPhone": school.school_phone if school else "",
         "schoolEmail": school.school_email if school else "",
         "website": school.website if school else "",
+        "subdomain": school.subdomain if school else None,
+        "customDomain": school.custom_domain if school else None,
         "logo": school.logo if school else "",
+        **_branch_fields(user),
+        "isBranchRestricted": bool(getattr(user, "branch_id", None)),
         "createdAt": user.created_at.isoformat() if user.created_at else None,
         "updatedAt": user.updated_at.isoformat() if user.updated_at else None,
     }
@@ -62,6 +75,7 @@ def serialize_class(cls: SchoolClass, include_student_count: bool = False, stude
         "school": str(cls.school_id),
         "room": cls.room,
         "subjects": cls.subjects or [],
+        **_branch_fields(cls),
         "createdAt": cls.created_at.isoformat() if cls.created_at else None,
         "updatedAt": cls.updated_at.isoformat() if cls.updated_at else None,
     }
@@ -109,6 +123,8 @@ def serialize_teacher(profile: TeacherProfile, populate_school: bool = False, po
         "isVerified": user.is_verified,
         "badges": profile.badges or [],
         "points": profile.points,
+        **(_branch_fields(profile) if getattr(profile, "branch_id", None) else _branch_fields(user)),
+        "isBranchRestricted": bool(getattr(user, "branch_id", None)),
         "createdAt": user.created_at.isoformat() if user.created_at else None,
         "updatedAt": user.updated_at.isoformat() if user.updated_at else None,
     }
@@ -179,6 +195,7 @@ def serialize_student(
         "streakDays": profile.streak_days,
         "lastAttendance": profile.last_attendance.isoformat() if profile.last_attendance else None,
         "moodHistory": profile.mood_history or [],
+        **(_branch_fields(profile) if getattr(profile, "branch_id", None) else _branch_fields(user)),
         "createdAt": user.created_at.isoformat() if user.created_at else None,
         "updatedAt": user.updated_at.isoformat() if user.updated_at else None,
     }
@@ -218,6 +235,7 @@ def serialize_parent(profile: ParentProfile, populate_students: bool = True) -> 
         "students": students,
         "role": "parent",
         "isActive": user.is_active,
+        **_branch_fields(user),
         "createdAt": user.created_at.isoformat() if user.created_at else None,
         "updatedAt": user.updated_at.isoformat() if user.updated_at else None,
     }
@@ -238,6 +256,8 @@ def serialize_any_user(user: User) -> dict:
         "name": user.name,
         "email": user.email,
         "role": user.role,
+        **_branch_fields(user),
+        "isBranchRestricted": bool(getattr(user, "branch_id", None)),
     }
 
 

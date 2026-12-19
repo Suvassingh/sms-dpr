@@ -18,7 +18,7 @@ interface StudentModalProps {
 }
 
 const EMPTY_FORM = {
-  name: "", class: "", section: "", rollNumber: "",
+  name: "", class: "", section: "", rollNumber: "", branchId: "all",
   email: "", parentName: "", parentEmail: "", parentPhone: "", address: "", dateOfBirth: "",
 };
 
@@ -30,6 +30,7 @@ export function StudentModal({ open, onOpenChange, student, onSave, classOptions
   const [selectedClassId, setSelectedClassId] = useState("");
   const [classOptions, setClassOptions] = useState<ClassOption[]>(propClasses || []);
   const [classLoading, setClassLoading] = useState(false);
+  const [branches, setBranches] = useState<{ _id: string; name: string }[]>([]);
 
   // Sync prop classes whenever parent updates them
   useEffect(() => {
@@ -39,6 +40,7 @@ export function StudentModal({ open, onOpenChange, student, onSave, classOptions
   // Fallback: fetch own classes if none passed from parent, re-fetch each time modal opens
   useEffect(() => {
     if (!open) return;
+    api.get("/admin/branches").then((r) => setBranches(r.data?.data || [])).catch(() => {});
     if (propClasses && propClasses.length > 0) return;
     setClassLoading(true);
     api.get("/admin/classes")
@@ -55,6 +57,7 @@ export function StudentModal({ open, onOpenChange, student, onSave, classOptions
       class:       student?.class       || "",
       section:     student?.section     || "",
       rollNumber:  student?.rollNumber  || "",
+      branchId:    (student as any)?.branchId || localStorage.getItem("sms_active_branch") || "all",
       email:       student?.email       || "",
       parentName:  student?.parentName  || "",
       parentEmail: (student as any)?.parentEmail || "",
@@ -98,6 +101,7 @@ export function StudentModal({ open, onOpenChange, student, onSave, classOptions
     }
     onSave({
       ...form,
+      branchId: form.branchId && form.branchId !== "all" ? form.branchId : null,
       studentClass: form.class, // backend createStudent expects 'studentClass'
       id: student?.id,
       feeStatus:     student?.feeStatus     || "pending",
@@ -172,6 +176,20 @@ export function StudentModal({ open, onOpenChange, student, onSave, classOptions
             <label className="text-sm font-medium text-foreground">Address</label>
             <Input value={form.address} onChange={e => update("address", e.target.value)} placeholder="Address" maxLength={200} />
           </div>
+          {branches.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium text-foreground">Campus Branch</label>
+              <Select value={form.branchId} onValueChange={v => update("branchId", v)}>
+                <SelectTrigger><SelectValue placeholder="All / Unassigned" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Unassigned / Main School</SelectItem>
+                  {branches.map(b => (
+                    <SelectItem key={b._id} value={b._id}>{b.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button type="submit" disabled={classLoading || !form.class}>{isEdit ? "Update" : "Add Student"}</Button>

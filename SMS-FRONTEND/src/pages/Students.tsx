@@ -43,12 +43,14 @@ const Students = () => {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [classOptions, setClassOptions] = useState<ClassOption[]>([]);
 
-  const normalizeStudent = (s: any): Student & { profileId?: string; studentId?: string; categoryId?: string | null; categoryName?: string } => ({
+  const normalizeStudent = (s: any): Student & { profileId?: string; studentId?: string; categoryId?: string | null; categoryName?: string; branchId?: string | null; branchName?: string } => ({
     id: s._id || s.id,
     profileId: s.profileId || s._id || s.id,
     studentId: s.studentId || "",
     categoryId: s.categoryId || null,
     categoryName: s.categoryName || "",
+    branchId: s.branchId || null,
+    branchName: s.branchName || "",
     name: s.name,
     class: s.class || "",
     section: s.section || "",
@@ -77,10 +79,15 @@ const Students = () => {
   };
 
   useEffect(() => {
-    fetchStudents();
-    api.get("/admin/classes")
-      .then(res => setClassOptions(res.data?.data || []))
-      .catch(() => {});
+    const loadAll = () => {
+      fetchStudents();
+      api.get("/admin/classes")
+        .then(res => setClassOptions(res.data?.data || []))
+        .catch(() => {});
+    };
+    loadAll();
+    window.addEventListener("sms:branch-changed", loadAll);
+    return () => window.removeEventListener("sms:branch-changed", loadAll);
   }, []);
 
   const filtered = students.filter((s) => {
@@ -223,6 +230,11 @@ const Students = () => {
                             {(student as any).categoryName && (
                               <Badge variant="outline" className="text-[10px] py-0 px-1.5">
                                 {(student as any).categoryName}
+                              </Badge>
+                            )}
+                            {(student as any).branchName && (
+                              <Badge variant="secondary" className="text-[10px] py-0 px-1.5">
+                                {(student as any).branchName}
                               </Badge>
                             )}
                           </div>

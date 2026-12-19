@@ -4,29 +4,23 @@ import api from "@/lib/api";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { GraduationCap, Building2, Key, Download } from "lucide-react";
+import { ApiKeysAndSupportPanel, BranchManagementPanel } from "@/components/settings/Phase3SettingsPanels";
 
 export default function AlumniPage() {
   const [alumni, setAlumni] = useState<any[]>([]);
-  const [branches, setBranches] = useState<any[]>([]);
-  const [apiKeys, setApiKeys] = useState<any[]>([]);
-  const [branchName, setBranchName] = useState("");
-  const [keyName, setKeyName] = useState("");
-  const [newRawKey, setNewRawKey] = useState("");
+  const [branchCount, setBranchCount] = useState(0);
 
   const loadAll = async () => {
     try {
-      const [al, br, ak] = await Promise.all([
+      const [al, br] = await Promise.all([
         api.get("/admin/alumni"),
         api.get("/admin/branches"),
-        api.get("/admin/api-keys"),
       ]);
       setAlumni(al.data.data || []);
-      setBranches(br.data.data || []);
-      setApiKeys(ak.data.data || []);
+      setBranchCount((br.data.data || []).length);
     } catch (e: any) {
       toast.error(e?.response?.data?.message || "Failed to load enterprise data");
     }
@@ -34,24 +28,10 @@ export default function AlumniPage() {
 
   useEffect(() => {
     loadAll();
+    const refresh = () => loadAll();
+    window.addEventListener("sms:school-config-updated", refresh);
+    return () => window.removeEventListener("sms:school-config-updated", refresh);
   }, []);
-
-  const addBranch = async () => {
-    if (!branchName.trim()) return;
-    await api.post("/admin/branches", { name: branchName });
-    setBranchName("");
-    toast.success("Branch added");
-    loadAll();
-  };
-
-  const createKey = async () => {
-    if (!keyName.trim()) return;
-    const res = await api.post("/admin/api-keys", { name: keyName });
-    setNewRawKey(res.data.data.rawKey || "");
-    setKeyName("");
-    toast.success("API Key created");
-    loadAll();
-  };
 
   const downloadExport = async () => {
     const res = await api.get("/admin/export-data", { responseType: "blob" });
@@ -75,12 +55,16 @@ export default function AlumniPage() {
           </Button>
         </div>
 
-        <Tabs defaultValue="alumni" className="space-y-4">
+        <Tabs defaultValue="branches" className="space-y-4">
           <TabsList>
+            <TabsTrigger value="branches" className="gap-2"><Building2 className="h-4 w-4" /> Branches ({branchCount})</TabsTrigger>
             <TabsTrigger value="alumni" className="gap-2"><GraduationCap className="h-4 w-4" /> Alumni ({alumni.length})</TabsTrigger>
-            <TabsTrigger value="branches" className="gap-2"><Building2 className="h-4 w-4" /> Branches ({branches.length})</TabsTrigger>
-            <TabsTrigger value="apikeys" className="gap-2"><Key className="h-4 w-4" /> API Keys</TabsTrigger>
+            <TabsTrigger value="apikeys" className="gap-2"><Key className="h-4 w-4" /> API Keys & Integrations</TabsTrigger>
           </TabsList>
+
+          <TabsContent value="branches">
+            <BranchManagementPanel />
+          </TabsContent>
 
           <TabsContent value="alumni">
             <Card>
@@ -100,45 +84,8 @@ export default function AlumniPage() {
             </Card>
           </TabsContent>
 
-          <TabsContent value="branches" className="space-y-4">
-            <Card>
-              <CardHeader><CardTitle className="text-base">Campus Branches</CardTitle></CardHeader>
-              <CardContent className="space-y-3">
-                <div className="flex gap-2 max-w-md">
-                  <Input placeholder="Branch name" value={branchName} onChange={(e) => setBranchName(e.target.value)} />
-                  <Button onClick={addBranch}>Add Branch</Button>
-                </div>
-                {branches.map((b) => (
-                  <div key={b._id} className="flex items-center justify-between border rounded p-3 text-sm">
-                    <span>{b.name}</span>
-                    {b.isMain && <Badge>Main</Badge>}
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="apikeys" className="space-y-4">
-            <Card>
-              <CardHeader><CardTitle className="text-base">Tenant API Keys</CardTitle></CardHeader>
-              <CardContent className="space-y-3">
-                <div className="flex gap-2 max-w-md">
-                  <Input placeholder="Key label (e.g. Mobile App)" value={keyName} onChange={(e) => setKeyName(e.target.value)} />
-                  <Button onClick={createKey}>Generate Key</Button>
-                </div>
-                {newRawKey && (
-                  <div className="p-3 rounded bg-muted text-xs font-mono">
-                    Copy now (shown once): <strong>{newRawKey}</strong>
-                  </div>
-                )}
-                {apiKeys.map((k) => (
-                  <div key={k._id} className="flex items-center justify-between border rounded p-3 text-sm">
-                    <span>{k.name} ({k.keyPrefix}...)</span>
-                    <Badge variant={k.isActive ? "default" : "secondary"}>{k.isActive ? "Active" : "Revoked"}</Badge>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
+          <TabsContent value="apikeys">
+            <ApiKeysAndSupportPanel />
           </TabsContent>
         </Tabs>
       </div>

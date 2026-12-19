@@ -7,6 +7,11 @@ const api = axios.create({
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem("eduflow_token");
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  const url = config.url || "";
+  const activeBranch = localStorage.getItem("sms_active_branch");
+  if (activeBranch && activeBranch !== "all" && !url.includes("/auth/") && !url.includes("/platform/")) {
+    config.headers["X-Branch-Id"] = activeBranch;
+  }
   return config;
 });
 
@@ -20,6 +25,7 @@ api.interceptors.response.use(
     if (err.response?.status === 401 && !isAuthRequest) {
       localStorage.removeItem("eduflow_token");
       localStorage.removeItem("eduflow_user");
+      localStorage.removeItem("sms_active_branch");
       window.location.href = "/login";
     }
     return Promise.reject(err);

@@ -8,6 +8,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.views import APIView
 from apps.accounts.models import StudentProfile
 from apps.fees.models import Concession, FeePayment, FeeStructure
+from core.branch_access import can_access_record_branch, filter_queryset_by_branch
 from core.permissions import has_teacher_perm, is_role
 from core.responses import fail, ok
 from core.sequences import generate_receipt_no
@@ -269,6 +270,8 @@ def collect_fee(request):
     sp = StudentProfile.objects.filter(user_id=student_id, school=request.school).first()
     if not sp:
         return fail("Student not found.", 404)
+    if not can_access_record_branch(request, sp.branch_id):
+        return fail("Access denied: Student belongs to another branch.", 403)
 
     paid = Decimal(str(request.data.get("paidAmount") or 0))
     total = Decimal(str(amount))
@@ -305,6 +308,9 @@ def get_student_fees(request, student_id=None):
     stu = StudentProfile.objects.filter(user_id=target_id).select_related("school").first()
     if not stu:
         return fail("Student not found.", 404)
+    if request.user.role in ("accountant", "teacher", "receptionist"):
+        if not can_access_record_branch(request, stu.branch_id):
+            return fail("Access denied: Student belongs to another branch.", 403)
 
     payments = list(
         FeePayment.objects.filter(student=stu)
@@ -351,6 +357,7 @@ def get_all_fees(request):
         .select_related("student__user", "fee_structure", "collected_by__user")
         .order_by("-created_at")
     )
+    qs = filter_queryset_by_branch(qs, request, "student__branch_id")
     status_q = request.query_params.get("status")
     cls_q = request.query_params.get("class")
     student_q = request.query_params.get("studentId")
@@ -375,6 +382,7 @@ def get_pending_fees(request):
         .select_related("student__user", "fee_structure", "collected_by__user")
         .order_by("due_date")
     )
+    qs = filter_queryset_by_branch(qs, request, "student__branch_id")
     items = [_serialize_payment(f) for f in qs]
     return ok(data=items, count=len(items))
 
@@ -384,6 +392,7 @@ def get_pending_fees(request):
 def get_fee_analytics(request):
     year = int(request.query_params.get("year") or timezone.localdate().year)
     fees = FeePayment.objects.filter(school=request.school, created_at__year=year)
+    fees = filter_queryset_by_branch(fees, request, "student__branch_id")
     months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     data = [{"month": m, "collected": 0.0, "pending": 0.0} for m in months]
     total_collected = 0.0

@@ -34,6 +34,12 @@ import {
   Lock,
   CreditCard,
   Database,
+  Upload,
+  Trash2,
+  LayoutTemplate,
+  Sliders,
+  Globe,
+  Building2,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import api from "@/lib/api";
@@ -43,7 +49,7 @@ import {
   NotificationGatewaysAndTemplatesPanel,
   PaymentGatewaySettingsPanel,
 } from "@/components/settings/Phase2SettingsPanels";
-import { ApiKeysAndSupportPanel } from "@/components/settings/Phase3SettingsPanels";
+import { ApiKeysAndSupportPanel, BranchManagementPanel, DomainConfigurationPanel } from "@/components/settings/Phase3SettingsPanels";
 
 interface SessionItem {
   _id: string;
@@ -75,8 +81,12 @@ interface UsageSummary {
   planName: string;
   planCode: string | null;
   subscriptionStatus: string;
+  startsAt?: string | null;
   endsAt: string | null;
+  daysRemaining?: number | null;
+  isExpired?: boolean;
   includedModules: string[];
+  moduleOverrides?: Record<string, boolean>;
 }
 
 const AUDIT_RESOURCES: { value: string; label: string }[] = [
@@ -91,6 +101,8 @@ const AUDIT_RESOURCES: { value: string; label: string }[] = [
   { value: "StudentTransfer", label: "Student Transfer / Promotion" },
   { value: "SchoolSettings", label: "School Settings" },
   { value: "AcademicSession", label: "Academic Session" },
+  { value: "Branch", label: "Campus Branch" },
+  { value: "TenantAPIKey", label: "API Key" },
   { value: "Book", label: "Library Book" },
   { value: "BookCategory", label: "Book Category" },
   { value: "BookIssue", label: "Book Issue / Return" },
@@ -112,18 +124,33 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // School Profile
+  // School Profile & Branding
   const [schoolName, setSchoolName] = useState("");
+  const [schoolCode, setSchoolCode] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
+  const [website, setWebsite] = useState("");
+  const [logoUrl, setLogoUrl] = useState("");
+  const [logoUploading, setLogoUploading] = useState(false);
   const [primaryColor, setPrimaryColor] = useState("#F97316");
+  const [secondaryColor, setSecondaryColor] = useState("#EA580C");
 
-  // Plan & Usage
+  // Plan & Usage & Customizations & Templates
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [planModules, setPlanModules] = useState<string[]>([]);
+  const [customizations, setCustomizations] = useState<any[]>([]);
+  const [publicTemplates, setPublicTemplates] = useState<any[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [applyingTpl, setApplyingTpl] = useState(false);
+  const [onboardingTemplate, setOnboardingTemplate] = useState<any>(null);
+  const [subdomain, setSubdomain] = useState("");
+  const [customDomain, setCustomDomain] = useState("");
+  const [moduleSearch, setModuleSearch] = useState("");
 
   // School Settings
+  const [timezone, setTimezone] = useState("Asia/Kolkata");
+  const [language, setLanguage] = useState("en");
   const [gradingScale, setGradingScale] = useState("percentage");
   const [termStructure, setTermStructure] = useState("semester");
   const [currencySymbol, setCurrencySymbol] = useState("₹");
@@ -204,15 +231,20 @@ export default function SettingsPage() {
       api.get("/admin/settings"),
       api.get("/admin/sessions"),
       api.get("/school/config"),
+      api.get("/public/templates").catch(() => ({ data: { data: [] } })),
     ])
-      .then(([profRes, setRes, sesRes, cfgRes]) => {
+      .then(([profRes, setRes, sesRes, cfgRes, tplRes]) => {
         const p = profRes.data?.data || {};
         setSchoolName(p.schoolName || "");
+        setSchoolCode(p.schoolCode || "");
         setEmail(p.schoolEmail || p.email || "");
         setPhone(p.schoolPhone || p.phone || "");
         setAddress(p.schoolAddress || "");
+        setWebsite(p.website || "");
 
         const s = setRes.data?.data || {};
+        setTimezone(s.timezone || "Asia/Kolkata");
+        setLanguage(s.language || "en");
         setGradingScale(s.gradingScale || "percentage");
         setTermStructure(s.termStructure || "semester");
         setCurrencySymbol(s.currencySymbol || "₹");
@@ -222,11 +254,19 @@ export default function SettingsPage() {
         if (s.notificationPrefs) setNotifications(s.notificationPrefs);
 
         const cfg = cfgRes.data?.data || {};
+        if (cfg.logo) setLogoUrl(cfg.logo);
         if (cfg.primaryColor) setPrimaryColor(cfg.primaryColor);
+        if (cfg.secondaryColor) setSecondaryColor(cfg.secondaryColor);
         if (cfg.usage) setUsage(cfg.usage);
         if (Array.isArray(cfg.includedModules)) setPlanModules(cfg.includedModules);
+        if (Array.isArray(cfg.customizations)) setCustomizations(cfg.customizations);
+        if (cfg.onboardingTemplate) setOnboardingTemplate(cfg.onboardingTemplate);
+        if (cfg.subdomain) setSubdomain(cfg.subdomain);
+        if (cfg.customDomain) setCustomDomain(cfg.customDomain);
+        if (!p.schoolCode && cfg.schoolCode) setSchoolCode(cfg.schoolCode);
 
         setSessions(sesRes.data?.data || []);
+        setPublicTemplates(tplRes?.data?.data || []);
       })
       .catch(() => {
         toast({ title: "Error", description: "Failed to load settings.", variant: "destructive" });
@@ -246,8 +286,12 @@ export default function SettingsPage() {
           schoolEmail: email,
           schoolPhone: phone,
           schoolAddress: address,
+          website,
+          logo: logoUrl,
         }),
         api.put("/admin/settings", {
+          timezone,
+          language,
           gradingScale,
           termStructure,
           currencySymbol,
@@ -256,6 +300,7 @@ export default function SettingsPage() {
           enabledModules,
           notificationPrefs: notifications,
           primaryColor,
+          secondaryColor,
         }),
       ]);
       window.dispatchEvent(new Event("sms:school-config-updated"));
@@ -299,10 +344,71 @@ export default function SettingsPage() {
     try {
       await api.patch(`/admin/sessions/${id}/activate`, {});
       setSessions((prev) => prev.map((s) => ({ ...s, isCurrent: s._id === id })));
+      window.dispatchEvent(new Event("sms:school-config-updated"));
       fetchAuditLogs(1);
       toast({ title: "Active Session Updated", description: "Current academic session switched." });
     } catch {
       toast({ title: "Error", description: "Could not activate session.", variant: "destructive" });
+    }
+  };
+
+  const handleDeleteSession = async (id: string) => {
+    try {
+      await api.delete(`/admin/sessions/${id}`);
+      setSessions((prev) => prev.filter((s) => s._id !== id));
+      fetchAuditLogs(1);
+      toast({ title: "Session Deleted" });
+    } catch {
+      toast({ title: "Error", description: "Could not delete session.", variant: "destructive" });
+    }
+  };
+
+  const handleLogoUpload = async (file?: File) => {
+    if (!file) return;
+    setLogoUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("logo", file);
+      const res = await api.post("/admin/logo", fd, { headers: { "Content-Type": "multipart/form-data" } });
+      setLogoUrl(res.data?.data?.logo || "");
+      window.dispatchEvent(new Event("sms:school-config-updated"));
+      fetchAuditLogs(1);
+      toast({ title: "School Logo Uploaded" });
+    } catch (err: any) {
+      toast({ title: "Upload Failed", description: err?.response?.data?.message || "Could not upload logo.", variant: "destructive" });
+    } finally {
+      setLogoUploading(false);
+    }
+  };
+
+  const handleLogoRemove = async () => {
+    setLogoUploading(true);
+    try {
+      await api.delete("/admin/logo");
+      setLogoUrl("");
+      window.dispatchEvent(new Event("sms:school-config-updated"));
+      fetchAuditLogs(1);
+      toast({ title: "School Logo Removed" });
+    } catch {
+      toast({ title: "Failed to remove logo", variant: "destructive" });
+    } finally {
+      setLogoUploading(false);
+    }
+  };
+
+  const handleApplyTemplate = async () => {
+    if (!selectedTemplateId) return;
+    setApplyingTpl(true);
+    try {
+      const res = await api.post("/tenants/apply-template", { templateId: selectedTemplateId });
+      if (res.data?.data) setOnboardingTemplate(res.data.data);
+      toast({ title: "Template Applied", description: res.data?.message || "Classes, subjects, and periods provisioned." });
+      window.dispatchEvent(new Event("sms:school-config-updated"));
+      fetchAuditLogs(1);
+    } catch (err: any) {
+      toast({ title: "Failed", description: err?.response?.data?.message || "Could not apply template.", variant: "destructive" });
+    } finally {
+      setApplyingTpl(false);
     }
   };
 
@@ -320,7 +426,7 @@ export default function SettingsPage() {
   const nearStaffLimit =
     usage?.maxStaff && usage.staff / usage.maxStaff >= 0.85;
   const subInactive =
-    usage && !["active", "trial"].includes(usage.subscriptionStatus);
+    usage && (usage.isExpired || !["active", "trial"].includes(usage.subscriptionStatus));
 
   return (
     <DashboardLayout>
@@ -352,11 +458,17 @@ export default function SettingsPage() {
                   <Badge variant={subInactive ? "destructive" : "secondary"}>
                     {usage.subscriptionStatus}
                   </Badge>
-                  {usage.endsAt && (
-                    <span className="text-xs text-muted-foreground">
-                      · Valid until {usage.endsAt}
-                    </span>
-                  )}
+                    {usage.endsAt && (
+                      <span className="text-xs text-muted-foreground">
+                        · {usage.startsAt ? `${usage.startsAt} → ` : "Valid until "}
+                        {usage.endsAt}
+                        {typeof usage.daysRemaining === "number"
+                          ? usage.daysRemaining < 0
+                            ? " (Expired)"
+                            : ` (${usage.daysRemaining}d left)`
+                          : ""}
+                      </span>
+                    )}
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {subInactive
@@ -390,9 +502,22 @@ export default function SettingsPage() {
           </Card>
         )}
 
+        {/* Tenant Configuration Quick Strip (MT-03) */}
+        <div className="flex flex-wrap gap-2 text-xs">
+          {schoolCode && <Badge variant="outline">School Code: {schoolCode}</Badge>}
+          {subdomain && <Badge variant="outline">Subdomain: {subdomain}</Badge>}
+          {customDomain && <Badge variant="outline">Domain: {customDomain}</Badge>}
+          {onboardingTemplate?.templateName && <Badge variant="outline">Blueprint: {onboardingTemplate.templateName}</Badge>}
+          <Badge variant="outline">Timezone: {timezone}</Badge>
+          <Badge variant="outline">Language: {language.toUpperCase()}</Badge>
+          <Badge variant="outline">Date: {dateFormat}</Badge>
+          <Badge variant="outline">Currency: {currencySymbol}</Badge>
+        </div>
+
         <Tabs defaultValue="school" className="space-y-4">
           <TabsList className="flex-wrap h-auto">
             <TabsTrigger value="school" className="gap-1.5"><School className="h-3.5 w-3.5" /> School Profile</TabsTrigger>
+            <TabsTrigger value="domains" className="gap-1.5"><Globe className="h-3.5 w-3.5" /> Domains & Branches</TabsTrigger>
             <TabsTrigger value="academic" className="gap-1.5"><Settings className="h-3.5 w-3.5" /> Academic & Localization</TabsTrigger>
             <TabsTrigger value="sessions" className="gap-1.5"><Calendar className="h-3.5 w-3.5" /> Sessions</TabsTrigger>
             <TabsTrigger value="modules" className="gap-1.5"><Shield className="h-3.5 w-3.5" /> Modules</TabsTrigger>
@@ -403,7 +528,7 @@ export default function SettingsPage() {
             <TabsTrigger value="audit" className="gap-1.5"><History className="h-3.5 w-3.5" /> Audit Logs</TabsTrigger>
           </TabsList>
 
-          <TabsContent value="school">
+          <TabsContent value="school" className="space-y-4">
             <Card className="hover-lift">
               <CardHeader>
                 <CardTitle className="text-base font-semibold flex items-center gap-2">
@@ -411,32 +536,105 @@ export default function SettingsPage() {
                   School Information & Branding
                 </CardTitle>
               </CardHeader>
-              <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label>School Name</Label>
-                  <Input value={schoolName} onChange={(e) => setSchoolName(e.target.value)} />
+              <CardContent className="space-y-6">
+                {/* Logo Upload & Preview (TC-02) */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 rounded-xl border bg-muted/20">
+                  <div className="h-20 w-20 rounded-xl border bg-white flex items-center justify-center overflow-hidden shrink-0">
+                    {logoUrl ? (
+                      <img src={logoUrl} alt="School Logo" className="h-full w-full object-contain" />
+                    ) : (
+                      <School className="h-8 w-8 text-muted-foreground/40" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-2">
+                    <Label className="text-sm font-medium">School Logo Branding</Label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border bg-background text-xs font-medium cursor-pointer hover:bg-secondary">
+                        <Upload className="h-3.5 w-3.5" />
+                        {logoUploading ? "Uploading..." : "Upload Logo Image"}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          disabled={logoUploading}
+                          onChange={(e) => handleLogoUpload(e.target.files?.[0])}
+                        />
+                      </label>
+                      {logoUrl && (
+                        <Button type="button" size="sm" variant="outline" className="gap-1 text-destructive" onClick={handleLogoRemove} disabled={logoUploading}>
+                          <Trash2 className="h-3.5 w-3.5" /> Remove Logo
+                        </Button>
+                      )}
+                    </div>
+                    <Input
+                      placeholder="Or paste external logo URL..."
+                      value={logoUrl}
+                      onChange={(e) => setLogoUrl(e.target.value)}
+                      className="text-xs h-8"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-2">
-                  <Label>School Email</Label>
-                  <Input value={email} onChange={(e) => setEmail(e.target.value)} />
-                </div>
-                <div className="space-y-2">
-                  <Label>Phone</Label>
-                  <Input value={phone} onChange={(e) => setPhone(e.target.value)} />
-                </div>
-                <div className="space-y-2">
-                  <Label>Address</Label>
-                  <Input value={address} onChange={(e) => setAddress(e.target.value)} />
-                </div>
-                <div className="space-y-2">
-                  <Label>Brand Primary Color</Label>
-                  <Input type="color" value={primaryColor} onChange={(e) => setPrimaryColor(e.target.value)} className="h-10 w-24 p-1" />
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label>School Name</Label>
+                    <Input value={schoolName} onChange={(e) => setSchoolName(e.target.value)} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>School Email</Label>
+                    <Input value={email} onChange={(e) => setEmail(e.target.value)} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Phone</Label>
+                    <Input value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Website</Label>
+                    <Input placeholder="https://yourschool.edu" value={website} onChange={(e) => setWebsite(e.target.value)} />
+                  </div>
+                  <div className="space-y-2 md:col-span-2">
+                    <Label>Address</Label>
+                    <Input value={address} onChange={(e) => setAddress(e.target.value)} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Brand Primary Color</Label>
+                    <Input type="color" value={primaryColor} onChange={(e) => setPrimaryColor(e.target.value)} className="h-10 w-24 p-1" />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Brand Secondary Color</Label>
+                    <Input type="color" value={secondaryColor} onChange={(e) => setSecondaryColor(e.target.value)} className="h-10 w-24 p-1" />
+                  </div>
                 </div>
               </CardContent>
             </Card>
+
+            {customizations.length > 0 && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <Sliders className="h-4 w-4 text-primary" /> Approved Platform Customizations
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {customizations.map((c) => (
+                    <div key={c._id} className="p-3 rounded border text-xs space-y-1">
+                      <span className="font-mono font-semibold">{c.key}</span>
+                      <pre className="p-2 rounded bg-muted/40 font-mono text-[11px] overflow-x-auto">
+                        {JSON.stringify(c.config || {}, null, 2)}
+                      </pre>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
           </TabsContent>
 
-          <TabsContent value="academic">
+          <TabsContent value="domains" className="space-y-4">
+            <DomainConfigurationPanel />
+            <BranchManagementPanel />
+          </TabsContent>
+
+          <TabsContent value="academic" className="space-y-4">
             <Card className="hover-lift">
               <CardHeader>
                 <CardTitle className="text-base font-semibold flex items-center gap-2">
@@ -445,6 +643,33 @@ export default function SettingsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Timezone</Label>
+                  <Select value={timezone} onValueChange={setTimezone}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Asia/Kathmandu">Asia/Kathmandu (UTC+05:45)</SelectItem>
+                      <SelectItem value="Asia/Kolkata">Asia/Kolkata (UTC+05:30)</SelectItem>
+                      <SelectItem value="UTC">UTC</SelectItem>
+                      <SelectItem value="Asia/Dubai">Asia/Dubai (UTC+04:00)</SelectItem>
+                      <SelectItem value="Asia/Singapore">Asia/Singapore (UTC+08:00)</SelectItem>
+                      <SelectItem value="Europe/London">Europe/London</SelectItem>
+                      <SelectItem value="America/New_York">America/New_York</SelectItem>
+                      <SelectItem value="Australia/Sydney">Australia/Sydney</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Language</Label>
+                  <Select value={language} onValueChange={setLanguage}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="en">English (en)</SelectItem>
+                      <SelectItem value="ne">Nepali (ne)</SelectItem>
+                      <SelectItem value="hi">Hindi (hi)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
                 <div className="space-y-2">
                   <Label>Grading Scale</Label>
                   <Select value={gradingScale} onValueChange={setGradingScale}>
@@ -488,6 +713,50 @@ export default function SettingsPage() {
                 </div>
               </CardContent>
             </Card>
+
+            {publicTemplates.length > 0 && (
+              <Card>
+                <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <LayoutTemplate className="h-4 w-4 text-primary" /> Apply School Blueprint Template
+                  </CardTitle>
+                  {onboardingTemplate?.templateName && (
+                    <Badge variant="secondary" className="text-xs">
+                      Current Blueprint: {onboardingTemplate.templateName}
+                    </Badge>
+                  )}
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+                    <Select value={selectedTemplateId} onValueChange={setSelectedTemplateId}>
+                      <SelectTrigger className="w-full sm:w-96"><SelectValue placeholder="Choose a template..." /></SelectTrigger>
+                      <SelectContent>
+                        {publicTemplates.map((tp) => (
+                          <SelectItem key={tp._id} value={tp._id}>
+                            {tp.name} ({(tp.defaultClasses || []).length} classes, {(tp.defaultSubjects || []).length} subjects)
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button variant="outline" onClick={handleApplyTemplate} disabled={!selectedTemplateId || applyingTpl}>
+                      {applyingTpl ? "Applying..." : "Apply Blueprint"}
+                    </Button>
+                  </div>
+                  {selectedTemplateId && (() => {
+                    const tpl = publicTemplates.find((x) => x._id === selectedTemplateId);
+                    if (!tpl) return null;
+                    return (
+                      <div className="p-3 rounded-lg border bg-muted/20 text-xs space-y-1">
+                        <div className="font-medium">{tpl.description || tpl.name}</div>
+                        <div className="text-muted-foreground">
+                          Provisioned setup: {(tpl.defaultClasses || []).length} classes · {(tpl.defaultSubjects || []).length} subjects · {(tpl.defaultPeriods || []).length} bell periods · Grading: <span className="uppercase">{tpl.defaultGrading}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </CardContent>
+              </Card>
+            )}
           </TabsContent>
 
           <TabsContent value="sessions">
@@ -516,9 +785,14 @@ export default function SettingsPage() {
                           <CheckCircle2 className="h-4 w-4" /> Active
                         </span>
                       ) : (
-                        <Button size="sm" variant="outline" onClick={() => handleActivateSession(s._id)}>
-                          Set Active
-                        </Button>
+                        <div className="flex items-center gap-2">
+                          <Button size="sm" variant="outline" onClick={() => handleActivateSession(s._id)}>
+                            Set Active
+                          </Button>
+                          <Button size="sm" variant="ghost" className="text-destructive" onClick={() => handleDeleteSession(s._id)}>
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
                       )}
                     </div>
                   ))}
@@ -529,30 +803,68 @@ export default function SettingsPage() {
 
           <TabsContent value="modules">
             <Card className="hover-lift">
-              <CardHeader>
+              <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <CardTitle className="text-base font-semibold">Enabled School Modules</CardTitle>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    placeholder="Filter modules..."
+                    className="w-44 h-8 text-xs"
+                    value={moduleSearch}
+                    onChange={(e) => setModuleSearch(e.target.value)}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const next: Record<string, boolean> = { ...enabledModules };
+                      Object.keys(next).forEach((k) => {
+                        const locked = planModules.length > 0 && !planModules.includes(k);
+                        if (!locked) next[k] = true;
+                      });
+                      setEnabledModules(next);
+                    }}
+                  >
+                    Enable All Available
+                  </Button>
+                  <Button size="sm" onClick={handleSave} disabled={saving}>
+                    Save Module Access
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {Object.entries(enabledModules).map(([key, enabled]) => {
-                  const lockedByPlan = planModules.length > 0 && !planModules.includes(key);
-                  return (
-                    <div key={key} className="flex items-center justify-between p-3 rounded-lg border border-border">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium capitalize">{key}</span>
-                        {lockedByPlan && (
-                          <Badge variant="outline" className="text-[10px] gap-1 text-muted-foreground">
-                            <Lock className="h-2.5 w-2.5" /> Locked by Plan
-                          </Badge>
-                        )}
+                {Object.entries(enabledModules)
+                  .filter(([k]) => !moduleSearch.trim() || k.toLowerCase().includes(moduleSearch.toLowerCase()))
+                  .map(([key, enabled]) => {
+                    const ov = usage?.moduleOverrides?.[key];
+                    const lockedByPlan = ov === false || (ov !== true && planModules.length > 0 && !planModules.includes(key));
+                    const isActive = lockedByPlan ? false : enabled;
+                    return (
+                      <div key={key} className="flex items-center justify-between p-3 rounded-lg border border-border">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium capitalize">{key}</span>
+                          {ov !== undefined && (
+                            <Badge variant="outline" className="text-[10px]">
+                              Platform Override
+                            </Badge>
+                          )}
+                          {lockedByPlan ? (
+                            <Badge variant="outline" className="text-[10px] gap-1 text-muted-foreground">
+                              <Lock className="h-2.5 w-2.5" /> Locked by Plan
+                            </Badge>
+                          ) : (
+                            <Badge variant={isActive ? "secondary" : "outline"} className="text-[10px]">
+                              {isActive ? "Enabled" : "Disabled"}
+                            </Badge>
+                          )}
+                        </div>
+                        <Switch
+                          checked={isActive}
+                          disabled={lockedByPlan}
+                          onCheckedChange={(v) => setEnabledModules((prev) => ({ ...prev, [key]: v }))}
+                        />
                       </div>
-                      <Switch
-                        checked={lockedByPlan ? false : enabled}
-                        disabled={lockedByPlan}
-                        onCheckedChange={(v) => setEnabledModules((prev) => ({ ...prev, [key]: v }))}
-                      />
-                    </div>
-                  );
-                })}
+                    );
+                  })}
               </CardContent>
             </Card>
           </TabsContent>

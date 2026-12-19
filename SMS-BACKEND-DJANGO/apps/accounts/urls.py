@@ -1,5 +1,5 @@
 from django.urls import re_path
-from apps.accounts import views_admin, views_auth, views_permissions, views_phase3, views_saas, views_student, views_teacher, views_parent_portal, views_student_portal, views_qr
+from apps.accounts import views_admin, views_auth, views_permissions, views_phase3, views_saas, views_student, views_teacher, views_parent_portal, views_student_portal, views_qr, views_tenant_users
 
 urlpatterns = [
     # Auth
@@ -58,6 +58,8 @@ urlpatterns = [
     # Phase 1 SaaS Core: School Config, Settings, Sessions, Audit Logs
     re_path(r"^school/config/?$", views_saas.get_school_config, name="school-config"),
     re_path(r"^admin/settings/?$", views_saas.SchoolSettingsView.as_view(), name="admin-settings"),
+    re_path(r"^admin/domain/verify/?$", views_saas.verify_school_domain, name="admin-domain-verify"),
+    re_path(r"^admin/domain/?$", views_saas.SchoolDomainConfigView.as_view(), name="admin-domain"),
     re_path(r"^admin/logo/?$", views_saas.SchoolLogoUploadView.as_view(), name="admin-logo"),
     re_path(r"^admin/sessions/(?P<pk>[^/]+)/activate/?$", views_saas.activate_session, name="admin-session-activate"),
     re_path(r"^admin/sessions/(?P<pk>[^/]+)/?$", views_saas.AcademicSessionDetailView.as_view(), name="admin-session-detail"),
@@ -67,13 +69,16 @@ urlpatterns = [
     # Phase 3: RBAC, Invitations, Bulk Import, Student Lifecycle & Parents
     re_path(r"^auth/profile/?$", views_phase3.update_my_profile, name="auth-profile-update"),
     re_path(r"^auth/accept-invite/?$", views_phase3.accept_invitation, name="auth-accept-invite"),
-    re_path(r"^admin/roles/(?P<pk>[^/]+)/?$", views_phase3.delete_custom_role, name="admin-role-delete"),
+    re_path(r"^admin/roles/(?P<pk>[^/]+)/?$", views_phase3.CustomRoleDetailView.as_view(), name="admin-role-detail"),
     re_path(r"^admin/roles/?$", views_phase3.CustomRoleListCreateView.as_view(), name="admin-roles"),
     re_path(r"^admin/invitations/(?P<pk>[^/]+)/?$", views_phase3.delete_invitation, name="admin-invitation-delete"),
     re_path(r"^admin/invitations/?$", views_phase3.create_invitation, name="admin-invitations"),
     re_path(r"^users/invite/?$", views_phase3.create_invitation, name="users-invite"),
     re_path(r"^admin/users/bulk-import/?$", views_phase3.bulk_import_users, name="admin-bulk-import"),
     re_path(r"^users/bulk-import/?$", views_phase3.bulk_import_users, name="users-bulk-import"),
+    re_path(r"^admin/users/(?P<pk>[^/]+)/status/?$", views_tenant_users.toggle_tenant_user_status, name="admin-user-status"),
+    re_path(r"^admin/users/(?P<pk>[^/]+)/?$", views_tenant_users.TenantUserDetailView.as_view(), name="admin-user-detail"),
+    re_path(r"^admin/users/?$", views_tenant_users.TenantUserListCreateView.as_view(), name="admin-users"),
     re_path(r"^admin/student-categories/(?P<pk>[^/]+)/?$", views_phase3.delete_student_category, name="admin-student-cat-delete"),
     re_path(r"^admin/student-categories/?$", views_phase3.StudentCategoryListCreateView.as_view(), name="admin-student-cats"),
     re_path(r"^admin/parents/?$", views_phase3.list_parents, name="admin-parents"),

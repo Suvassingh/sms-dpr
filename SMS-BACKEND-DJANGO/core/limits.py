@@ -37,13 +37,36 @@ def get_school_storage_bytes(school) -> int:
             total += _safe_file_size(sd.file)
     except Exception:
         pass
+    try:
+        from apps.homework.models import HomeworkSubmission
+
+        for hs in HomeworkSubmission.objects.filter(homework__school=school).only("file"):
+            total += _safe_file_size(hs.file)
+    except Exception:
+        pass
     return total
+
+
+def _get_tenant_module_overrides(school) -> dict:
+    if not school:
+        return {}
+    try:
+        from apps.platform.models import TenantCustomization
+
+        cust = TenantCustomization.objects.filter(school=school, key="module_overrides").first()
+        if cust and isinstance(cust.config, dict):
+            return {str(k): bool(v) for k, v in cust.config.items()}
+    except Exception:
+        pass
+    return {}
 
 
 def check_subscription_active(school):
     """Validate school status and TenantSubscription status/expiry."""
     if not school:
         return True, None
+    if school.status == "pending_review":
+        return False, "Your school registration is pending approval by Platform Admin."
     if school.status in ("suspended", "deactivated"):
         return False, "School subscription suspended or deactivated."
     try:
@@ -112,17 +135,24 @@ def check_storage_limit(school, added_bytes: int = 0):
 
 
 def check_module_access(school, module_key: str):
-    """Check both SubscriptionPlan.included_modules and SchoolSettings.enabled_modules."""
+    """Check SubscriptionPlan.included_modules, platform overrides, and SchoolSettings.enabled_modules."""
     if not school:
         return True, None
     ok_sub, msg = check_subscription_active(school)
     if not ok_sub:
         return False, msg
+
+    overrides = _get_tenant_module_overrides(school)
+    if module_key in overrides and overrides[module_key] is False:
+        return False, f"Module '{module_key}' is disabled by platform administrator."
+
+    bypass_plan = overrides.get(module_key) is True
     sub = getattr(school, "subscription", None)
-    if sub and sub.plan:
+    if sub and sub.plan and not bypass_plan:
         included = sub.plan.included_modules or []
         if included and module_key not in included:
             return False, f"Module '{module_key}' is not included in your current subscription plan."
+
     st = SchoolSettings.objects.filter(school=school).first()
     if st and isinstance(st.enabled_modules, dict):
         if st.enabled_modules.get(module_key, True) is False:
@@ -192,6 +222,21 @@ def get_school_usage_summary(school) -> dict:
             if k not in plan.included_modules:
                 enabled_map[k] = False
 
+    overrides = _get_tenant_module_overrides(school)
+    for k, v in overrides.items():
+        if v is True:
+            enabled_map[k] = st.enabled_modules.get(k, True) if (st and isinstance(st.enabled_modules, dict)) else True
+        else:
+            enabled_map[k] = False
+
+    today = timezone.localdate()
+    starts_at = sub.starts_at.isoformat() if (sub and sub.starts_at) else None
+    ends_at = sub.ends_at.isoformat() if (sub and sub.ends_at) else None
+    is_expired = bool(sub and sub.ends_at and sub.ends_at < today)
+    days_remaining = (sub.ends_at - today).days if (sub and sub.ends_at) else None
+    raw_status = sub.status if sub else "active"
+    effective_status = "expired" if is_expired else raw_status
+
     return {
         "students": students,
         "maxStudents": plan.max_students if plan else None,
@@ -201,8 +246,13 @@ def get_school_usage_summary(school) -> dict:
         "maxStorageMb": plan.max_storage_mb if plan else None,
         "planName": plan.name if plan else "Unassigned (Unlimited)",
         "planCode": plan.code if plan else None,
-        "subscriptionStatus": sub.status if sub else "active",
-        "endsAt": sub.ends_at.isoformat() if (sub and sub.ends_at) else None,
+        "subscriptionStatus": effective_status,
+        "rawSubscriptionStatus": raw_status,
+        "startsAt": starts_at,
+        "endsAt": ends_at,
+        "daysRemaining": days_remaining,
+        "isExpired": is_expired,
         "includedModules": (plan.included_modules or []) if plan else [],
+        "moduleOverrides": overrides,
         "effectiveModules": enabled_map,
     }

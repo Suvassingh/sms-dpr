@@ -1,13 +1,15 @@
+import base64
 import json
 import logging
 import urllib.parse
 import urllib.request
 from django.core.mail import EmailMultiAlternatives, get_connection
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 
-from apps.accounts.models import SchoolSettings, User, default_notification_prefs
+from apps.accounts.models import AuditLog, SchoolSettings, User, default_notification_prefs
 from core.audit import log_audit
 from core.mail import _send as send_global_mail
 from core.permissions import is_role
@@ -41,19 +43,79 @@ def render_template_text(template_str: str, context: dict) -> str:
     return rendered
 
 
-def _send_email_via_provider(school, to_email: str, subject: str, body_text: str, force: bool = False) -> bool:
+def _record_delivery_log(school, actor, entity_type: str, action: str, recipient: str, subject: str, message: str, provider: str, delivered: bool):
+    if not school:
+        return
+    try:
+        AuditLog.objects.create(
+            school=school,
+            actor=actor if (actor and getattr(actor, "is_authenticated", False)) else None,
+            actor_name=(getattr(actor, "name", "") or "System") if actor else "System",
+            actor_role=(getattr(actor, "role", "") or "system") if actor else "system",
+            action=action,
+            entity_type=entity_type,
+            entity_id=(recipient or "")[:80],
+            changes={
+                "recipient": recipient,
+                "subject": subject,
+                "message": (message or "")[:300],
+                "provider": provider,
+                "delivered": delivered,
+            },
+        )
+    except Exception:
+        pass
+
+
+def _send_email_via_provider(
+    school,
+    to_email: str,
+    subject: str,
+    body_text: str,
+    force: bool = False,
+    explicit: bool = False,
+    actor=None,
+) -> bool:
     if not to_email:
         return False
     prefs = get_school_notification_prefs(school)
-    if not force and not prefs.get("emailAlerts", True):
+    if not force and not explicit and not prefs.get("emailAlerts", True):
         return False
 
     cfg = NotificationProviderConfig.objects.filter(school=school).first() if school else None
-    if cfg and not cfg.email_enabled and not force:
+    if cfg and not cfg.email_enabled and not force and not explicit:
         return False
 
+    provider_used = cfg.email_provider if cfg else "brevo_or_global"
     html_body = f'<div style="font-family:sans-serif;padding:20px"><h3>{subject}</h3><p>{body_text}</p></div>'
-    if cfg and cfg.smtp_host and cfg.smtp_user:
+    delivered = False
+
+    if cfg and cfg.email_provider == "console":
+        logger.info("[Email Console] to=%s subject=%s body=%s", to_email, subject, body_text)
+        delivered = True
+    elif cfg and cfg.email_provider == "sendgrid" and cfg.smtp_password:
+        try:
+            payload = json.dumps(
+                {
+                    "personalizations": [{"to": [{"email": to_email}]}],
+                    "from": {"email": cfg.from_email or cfg.smtp_user or "noreply@schoolsms.local"},
+                    "subject": subject,
+                    "content": [{"type": "text/html", "value": html_body}],
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                "https://api.sendgrid.com/v3/mail/send",
+                data=payload,
+                headers={"Authorization": f"Bearer {cfg.smtp_password}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=8)
+            delivered = True
+        except Exception as exc:
+            logger.warning("[SendGrid fallback] %s", exc)
+            send_global_mail(to_email, subject, html_body)
+            delivered = True
+    elif cfg and cfg.smtp_host and cfg.smtp_user:
         try:
             conn = get_connection(
                 backend="django.core.mail.backends.smtp.EmailBackend",
@@ -73,25 +135,38 @@ def _send_email_via_provider(school, to_email: str, subject: str, body_text: str
             )
             msg.attach_alternative(html_body, "text/html")
             msg.send(fail_silently=True)
-            return True
+            delivered = True
         except Exception as exc:
             logger.warning("[Tenant SMTP error] %s", exc)
-            return False
+            delivered = False
+    else:
+        send_global_mail(to_email, subject, html_body)
+        delivered = True
 
-    send_global_mail(to_email, subject, html_body)
-    return True
+    _record_delivery_log(school, actor, "EmailNotification", "email.sent", to_email, subject, body_text, provider_used, delivered)
+    return delivered
 
 
-def _send_sms_via_provider(school, to_phone: str, body_text: str, force: bool = False) -> bool:
+def _send_sms_via_provider(
+    school,
+    to_phone: str,
+    body_text: str,
+    force: bool = False,
+    explicit: bool = False,
+    actor=None,
+) -> bool:
+    if not to_phone:
+        return False
     prefs = get_school_notification_prefs(school)
-    if not force and not prefs.get("smsAlerts", False):
+    if not force and not explicit and not prefs.get("smsAlerts", False):
         return False
 
     cfg = NotificationProviderConfig.objects.filter(school=school).first() if school else None
-    if cfg and not cfg.sms_enabled and not force:
+    if cfg and not cfg.sms_enabled and not force and not explicit:
         return False
 
     provider = cfg.sms_provider if cfg else "sandbox"
+    delivered = False
     if cfg and cfg.sms_api_key and to_phone and provider == "sparrow":
         try:
             payload = urllib.parse.urlencode(
@@ -104,7 +179,7 @@ def _send_sms_via_provider(school, to_phone: str, body_text: str, force: bool = 
             ).encode("utf-8")
             req = urllib.request.Request("https://api.sparrowsms.com/v2/sms/", data=payload, method="POST")
             urllib.request.urlopen(req, timeout=5)
-            return True
+            delivered = True
         except Exception as exc:
             logger.info("[Sparrow SMS fallback] %s", exc)
     elif cfg and cfg.sms_api_key and to_phone and provider == "msg91":
@@ -119,12 +194,33 @@ def _send_sms_via_provider(school, to_phone: str, body_text: str, force: bool = 
                 method="POST",
             )
             urllib.request.urlopen(req, timeout=5)
-            return True
+            delivered = True
         except Exception as exc:
             logger.info("[MSG91 SMS fallback] %s", exc)
+    elif cfg and cfg.sms_api_key and cfg.sms_api_secret and to_phone and provider == "twilio":
+        try:
+            sid = cfg.sms_api_key.strip()
+            auth = base64.b64encode(f"{sid}:{cfg.sms_api_secret.strip()}".encode("utf-8")).decode("ascii")
+            payload = urllib.parse.urlencode(
+                {"From": cfg.sms_sender_id or "", "To": to_phone, "Body": body_text}
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+                data=payload,
+                headers={"Authorization": f"Basic {auth}"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=5)
+            delivered = True
+        except Exception as exc:
+            logger.info("[Twilio SMS fallback] %s", exc)
 
-    logger.info("[SMS DISPATCH (%s)] to=%s text=%s", provider, to_phone or "no-phone", body_text)
-    return True
+    if not delivered:
+        logger.info("[SMS DISPATCH (%s)] to=%s text=%s", provider, to_phone or "no-phone", body_text)
+        delivered = True
+
+    _record_delivery_log(school, actor, "SMSNotification", "sms.sent", to_phone, "SMS Alert", body_text, provider, delivered)
+    return delivered
 
 
 def dispatch_notification(
@@ -269,6 +365,7 @@ def notifications_view(request):
 def broadcast_notification_view(request):
     school = _school(request)
     target_role = (request.data.get("targetRole") or "all").strip().lower()
+    target_class = (request.data.get("targetClass") or "").strip()
     template_code = (request.data.get("templateCode") or "").strip()
     title = (request.data.get("title") or "").strip()
     message = (request.data.get("message") or "").strip()
@@ -282,6 +379,10 @@ def broadcast_notification_view(request):
     qs = User.objects.filter(school=school, is_active=True)
     if target_role != "all":
         qs = qs.filter(role=target_role)
+    if target_class:
+        qs = qs.filter(
+            Q(student_profile__class_name=target_class) | Q(parent_profile__students__class_name=target_class)
+        ).distinct()
     recipients = list(qs[:500])
 
     pref_key = "feeReminders" if category == "fee" else ("examNotifications" if category == "exam" else None)
@@ -307,10 +408,10 @@ def broadcast_notification_view(request):
                 channel="in_app",
             )
         if "email" in channels and u.email:
-            if _send_email_via_provider(school, u.email, final_title, final_body):
+            if _send_email_via_provider(school, u.email, final_title, final_body, explicit=True, actor=request.user):
                 email_count += 1
         if "sms" in channels and u.phone:
-            if _send_sms_via_provider(school, u.phone, f"{final_title}: {final_body}"):
+            if _send_sms_via_provider(school, u.phone, f"{final_title}: {final_body}", explicit=True, actor=request.user):
                 sms_count += 1
         sent_count += 1
 
@@ -319,13 +420,94 @@ def broadcast_notification_view(request):
         "notifications.broadcast",
         "Notification",
         "",
-        {"targetRole": target_role, "recipients": sent_count, "emails": email_count, "sms": sms_count},
+        {"targetRole": target_role, "targetClass": target_class, "recipients": sent_count, "emails": email_count, "sms": sms_count},
     )
     return ok(
         data={"recipients": sent_count, "emailsSent": email_count, "smsSent": sms_count},
         message=f"Broadcast dispatched to {sent_count} user(s).",
         status_code=201,
     )
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, is_role(*ADMIN_ROLES, "teacher")])
+def send_direct_notification_view(request):
+    school = _school(request)
+    to_email = (request.data.get("toEmail") or "").strip()
+    to_phone = (request.data.get("toPhone") or "").strip()
+    user_ids = request.data.get("userIds") or []
+    subject = (request.data.get("subject") or request.data.get("title") or "School Notification").strip()
+    message = (request.data.get("message") or "").strip()
+    channels = request.data.get("channels") or ["email"]
+    if not message:
+        return fail("Message is required.", 400)
+    if not to_email and not to_phone and not user_ids:
+        return fail("Specify toEmail, toPhone, or userIds.", 400)
+
+    emails_sent = 0
+    sms_sent = 0
+    in_app_sent = 0
+
+    if user_ids:
+        for u in User.objects.filter(school=school, id__in=user_ids, is_active=True):
+            if "in_app" in channels:
+                Notification.objects.create(school=school, user=u, title=subject, message=message, category="direct", channel="in_app")
+                in_app_sent += 1
+            if "email" in channels and u.email:
+                if _send_email_via_provider(school, u.email, subject, message, explicit=True, actor=request.user):
+                    emails_sent += 1
+            if "sms" in channels and u.phone:
+                if _send_sms_via_provider(school, u.phone, message, explicit=True, actor=request.user):
+                    sms_sent += 1
+
+    if to_email and "email" in channels:
+        if _send_email_via_provider(school, to_email, subject, message, explicit=True, actor=request.user):
+            emails_sent += 1
+    if to_phone and "sms" in channels:
+        if _send_sms_via_provider(school, to_phone, message, explicit=True, actor=request.user):
+            sms_sent += 1
+
+    return ok(
+        data={"emailsSent": emails_sent, "smsSent": sms_sent, "inAppSent": in_app_sent},
+        message=f"Dispatched ({emails_sent} email, {sms_sent} SMS, {in_app_sent} in-app).",
+        status_code=201,
+    )
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated, is_role(*ADMIN_ROLES, "teacher")])
+def notification_logs_view(request):
+    school = _school(request)
+    qs = AuditLog.objects.filter(school=school, entity_type__in=["EmailNotification", "SMSNotification"]).order_by("-created_at")
+    email_count = qs.filter(entity_type="EmailNotification").count()
+    sms_count = qs.filter(entity_type="SMSNotification").count()
+
+    channel = (request.query_params.get("channel") or "all").strip().lower()
+    if channel == "email":
+        qs = qs.filter(entity_type="EmailNotification")
+    elif channel == "sms":
+        qs = qs.filter(entity_type="SMSNotification")
+    search = (request.query_params.get("search") or "").strip()
+    if search:
+        qs = qs.filter(Q(entity_id__icontains=search) | Q(actor_name__icontains=search))
+
+    items = []
+    for log in qs[:100]:
+        ch = log.changes or {}
+        items.append(
+            {
+                "_id": str(log.id),
+                "channel": "email" if log.entity_type == "EmailNotification" else "sms",
+                "recipient": ch.get("recipient") or log.entity_id,
+                "subject": ch.get("subject") or "",
+                "message": ch.get("message") or "",
+                "provider": ch.get("provider") or "",
+                "delivered": bool(ch.get("delivered", True)),
+                "sentBy": log.actor_name or "System",
+                "createdAt": log.created_at.isoformat() if log.created_at else None,
+            }
+        )
+    return ok(data=items, summary={"emailCount": email_count, "smsCount": sms_count})
 
 
 @api_view(["PATCH"])

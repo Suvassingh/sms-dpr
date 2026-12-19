@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   GraduationCap, Mail, Lock, Eye, EyeOff, ArrowRight,
@@ -27,7 +27,17 @@ const ROLES: { key: RoleKey; label: string; icon: any; color: string }[] = [
 
 interface SignupFormData {
   schoolName: string; schoolAddress: string; schoolPhone: string;
+  subdomain: string; templateId: string;
   name: string; email: string; password: string; phone: string;
+}
+
+interface DomainBrand {
+  schoolName: string;
+  schoolCode?: string;
+  logo?: string;
+  primaryColor?: string;
+  subdomain?: string;
+  customDomain?: string;
 }
 
 export default function Login() {
@@ -44,12 +54,43 @@ export default function Login() {
   const [otp,           setOtp]           = useState("");
   const [signupForm,    setSignupForm]    = useState<SignupFormData>({
     schoolName: "", schoolAddress: "", schoolPhone: "",
+    subdomain: "", templateId: "",
     name: "", email: "", password: "", phone: "",
   });
+  const [publicTemplates, setPublicTemplates] = useState<any[]>([]);
+  const [domainBrand, setDomainBrand] = useState<DomainBrand | null>(null);
 
   const { login }  = useAuth();
   const navigate   = useNavigate();
   const { toast }  = useToast();
+
+  // TC-03: Detect branded domain/subdomain on mount (?school=slug or ?domain=host or subdomain host)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const paramDomain = (params.get("school") || params.get("domain") || "").trim();
+    const host = window.location.hostname.toLowerCase();
+    const isGenericHost =
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host.endsWith(".onrender.com");
+    const lookupDomain = paramDomain || (!isGenericHost && host.includes(".") ? host : "");
+    if (!lookupDomain) return;
+    api
+      .get(`/public/tenant-by-domain?domain=${encodeURIComponent(lookupDomain)}`)
+      .then((res) => {
+        if (res.data?.data?.schoolName) setDomainBrand(res.data.data);
+      })
+      .catch(() => {});
+  }, []);
+
+  // TC-04: Load onboarding templates when signup modal opens
+  useEffect(() => {
+    if (!signupOpen) return;
+    api
+      .get("/public/templates")
+      .then((res) => setPublicTemplates(res.data?.data || []))
+      .catch(() => {});
+  }, [signupOpen]);
 
   // ── Role tab switch ──────────────────────────────────────────
   const switchRole = (role: RoleKey) => {
@@ -83,7 +124,12 @@ export default function Login() {
     e.preventDefault();
     setSignupLoading(true);
     try {
-      await api.post("/auth/school/signup", signupForm);
+      const payload = {
+        ...signupForm,
+        templateId: signupForm.templateId && signupForm.templateId !== "none" ? signupForm.templateId : undefined,
+        subdomain: signupForm.subdomain.trim() || undefined,
+      };
+      await api.post("/auth/school/signup", payload);
       setSignupEmail(signupForm.email);
       setSignupStep(2);
       toast({ title: "Check your email", description: "An OTP has been sent to your email." });
@@ -96,10 +142,17 @@ export default function Login() {
     e.preventDefault();
     setSignupLoading(true);
     try {
-      await api.post("/auth/school/verify-otp", { email: signupEmail, otp });
-      toast({ title: "School Registered!", description: "You can now login with your credentials." });
+      const res = await api.post("/auth/school/verify-otp", { email: signupEmail, otp });
+      if (res.data?.pendingApproval) {
+        toast({
+          title: "Email Verified — Pending Approval",
+          description: "Your school registration request is in the Platform Admin review queue. You can sign in once approved.",
+        });
+      } else {
+        toast({ title: "School Registered!", description: "You can now login with your credentials." });
+      }
       setSignupOpen(false); setSignupStep(1); setOtp("");
-      setSignupForm({ schoolName: "", schoolAddress: "", schoolPhone: "", name: "", email: "", password: "", phone: "" });
+      setSignupForm({ schoolName: "", schoolAddress: "", schoolPhone: "", subdomain: "", templateId: "", name: "", email: "", password: "", phone: "" });
     } catch (err: any) {
       toast({ title: "Invalid OTP", description: err.response?.data?.message || "Please check and try again.", variant: "destructive" });
     } finally { setSignupLoading(false); }
@@ -113,17 +166,29 @@ export default function Login() {
 
       {/* ── Left panel ── */}
       <div className="hidden lg:flex lg:w-[480px] xl:w-[520px] flex-col justify-between p-10 relative overflow-hidden"
-        style={{ background: "linear-gradient(135deg, #FF6B2B 0%, #FF9A5A 60%, #FFD4B3 100%)" }}>
+        style={{
+          background: domainBrand?.primaryColor
+            ? `linear-gradient(135deg, ${domainBrand.primaryColor} 0%, #FF9A5A 65%, #FFD4B3 100%)`
+            : "linear-gradient(135deg, #FF6B2B 0%, #FF9A5A 60%, #FFD4B3 100%)",
+        }}>
         <div className="absolute inset-0 opacity-[0.07]"
           style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23ffffff' fill-opacity='0.4'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E\")" }} />
         <div className="relative z-10">
           <div className="flex items-center gap-3 mb-2">
-            <div className="h-10 w-10 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center">
-              <GraduationCap className="h-6 w-6 text-white" />
+            <div className="h-10 w-10 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center overflow-hidden">
+              {domainBrand?.logo ? (
+                <img src={domainBrand.logo} alt={domainBrand.schoolName} className="h-full w-full object-contain bg-white" />
+              ) : (
+                <GraduationCap className="h-6 w-6 text-white" />
+              )}
             </div>
-            <span className="text-2xl font-bold tracking-tight text-white font-heading">SajiloPathshala</span>
+            <span className="text-2xl font-bold tracking-tight text-white font-heading">
+              {domainBrand?.schoolName || "SajiloPathshala"}
+            </span>
           </div>
-          <p className="text-sm text-white/80">School Management System</p>
+          <p className="text-sm text-white/80">
+            {domainBrand?.schoolCode ? `School Portal · ${domainBrand.schoolCode}` : "School Management System"}
+          </p>
         </div>
         <div className="relative z-10 space-y-6">
           <h2 className="text-3xl font-bold leading-tight text-white font-heading">
@@ -157,7 +222,9 @@ export default function Login() {
           </div>
 
           <div>
-            <h1 className="text-2xl font-bold text-foreground font-heading">Welcome back</h1>
+            <h1 className="text-2xl font-bold text-foreground font-heading">
+              {domainBrand ? `Sign in to ${domainBrand.schoolName}` : "Welcome back"}
+            </h1>
             <p className="text-sm text-muted-foreground mt-1">Select your role and sign in</p>
           </div>
 
@@ -289,7 +356,7 @@ export default function Login() {
 
       {/* ── School Signup Modal ── */}
       <Dialog open={signupOpen} onOpenChange={open => { setSignupOpen(open); if (!open) { setSignupStep(1); setOtp(""); } }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-heading">
               {signupStep === 1 ? "Register Your School" : "Verify Email"}
@@ -302,6 +369,43 @@ export default function Login() {
                 <label className="text-xs font-medium text-muted-foreground">School Name</label>
                 <Input placeholder="e.g. Lincoln Academy" value={signupForm.schoolName} onChange={e => setSignupForm(f => ({ ...f, schoolName: e.target.value }))} required maxLength={100} className="border-[#FFE8D6]" />
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">Subdomain (Optional)</label>
+                  <Input
+                    placeholder="e.g. lincoln"
+                    value={signupForm.subdomain}
+                    onChange={e => setSignupForm(f => ({ ...f, subdomain: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "") }))}
+                    maxLength={63}
+                    className="border-[#FFE8D6]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">School Template</label>
+                  <select
+                    value={signupForm.templateId}
+                    onChange={e => setSignupForm(f => ({ ...f, templateId: e.target.value }))}
+                    className="flex h-9 w-full rounded-md border border-[#FFE8D6] bg-background px-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  >
+                    <option value="">Blank (Configure Later)</option>
+                    {publicTemplates.map((tpl) => (
+                      <option key={tpl._id} value={tpl._id}>
+                        {tpl.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              {signupForm.templateId && (() => {
+                const chosen = publicTemplates.find((t) => t._id === signupForm.templateId);
+                if (!chosen) return null;
+                return (
+                  <div className="p-2.5 rounded-lg border border-[#FFE8D6] bg-orange-50/50 text-[11px] text-muted-foreground">
+                    <span className="font-semibold text-foreground">{chosen.name}:</span>{" "}
+                    {(chosen.defaultClasses || []).length} classes, {(chosen.defaultSubjects || []).length} subjects, {(chosen.defaultPeriods || []).length} periods ({chosen.defaultGrading}).
+                  </div>
+                );
+              })()}
               <div className="space-y-1">
                 <label className="text-xs font-medium text-muted-foreground">School Address</label>
                 <Input placeholder="Full address" value={signupForm.schoolAddress} onChange={e => setSignupForm(f => ({ ...f, schoolAddress: e.target.value }))} required maxLength={200} className="border-[#FFE8D6]" />
