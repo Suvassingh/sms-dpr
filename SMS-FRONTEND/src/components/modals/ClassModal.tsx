@@ -67,7 +67,7 @@ export function ClassModal({ open, onOpenChange, classData, onSave }: ClassModal
               <Select value={form.name} onValueChange={(v) => update("name", v)}>
                 <SelectTrigger><SelectValue placeholder="Select class" /></SelectTrigger>
                 <SelectContent>
-                  {["Class 7", "Class 8", "Class 9", "Class 10", "Class 11", "Class 12"].map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                  {["Nursery", "LKG", "UKG", "Class 1", "Class 2", "Class 3", "Class 4", "Class 5", "Class 6", "Class 7", "Class 8", "Class 9", "Class 10", "Class 11", "Class 12"].map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
